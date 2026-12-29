@@ -8,6 +8,7 @@ POST /stop     {"engine": "basalt"}
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from brain import chat as brain_chat
 from engines import Engines
 from memory import scan_memory
 
@@ -39,6 +40,11 @@ def make_handler(engines):
                 request = json.loads(self.rfile.read(length) or b"{}")
             except Exception:
                 request = {}
+
+            if self.path == "/chat":
+                self.send_json(brain_chat(
+                    engines, request.get("messages", []), request.get("model")))
+                return
 
             engine = request.get("engine")
             if engine not in engines.definitions:

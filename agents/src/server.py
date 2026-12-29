@@ -11,11 +11,12 @@ checkpoint the model manager already asks for.
 import json
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from chat import chat
 from checkpoint import checkpoint_all
 from registry import Registry
 
 
-def make_handler(registry):
+def make_handler(config, registry):
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass
@@ -36,11 +37,19 @@ def make_handler(registry):
 
         def do_POST(self):
             length = int(self.headers.get("Content-Length") or 0)
-            if length:
-                self.rfile.read(length)
+            try:
+                request = json.loads(self.rfile.read(length) or b"{}")
+            except Exception:
+                request = {}
 
             if self.path == "/checkpoint":
                 self.send_json({"checkpoint": checkpoint_all(registry)})
+            elif self.path == "/chat":
+                self.send_json(chat(
+                    config, registry,
+                    request.get("agent", "adam"),
+                    request.get("session", "default"),
+                    request.get("text", "")))
             else:
                 self.send_json({"error": "not found"}, 404)
 
@@ -51,5 +60,5 @@ def serve(config):
     registry = Registry(config)
     port = config.get("port", 18111)
     print(f"agents on {port}: {', '.join(registry.definitions)}", flush=True)
-    server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(registry))
+    server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(config, registry))
     server.serve_forever()
