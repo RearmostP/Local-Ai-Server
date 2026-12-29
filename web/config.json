@@ -1,5 +1,7 @@
 {
-    "control_url": "http://127.0.0.1:11436",
+    "agents_url": "http://127.0.0.1:18111",
     "hardware_monitor": true,
-    "port": 11436
+    "model_manager_url": "http://127.0.0.1:18110",
+    "port": 18112,
+    "static_dir": "."
 }

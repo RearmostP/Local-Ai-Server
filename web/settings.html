@@ -182,10 +182,10 @@ h1{font-size:30px;font-weight:700}
   </button>
 </section>
 
-<div class="footer-note">מוק ממשק · נתוני החומרה לדוגמה בלבד</div>
+<div class="footer-note">זיכרון RAM וכרטיס גרפי מהשרת · מעבד ואחסון עדיין לדוגמה</div>
 
 <script>
-/* ===== מוק בלבד: נתוני חומרה מזויפים, בלי קריאות API ===== */
+/* ===== מוניטור חומרה: RAM ו-VRAM אמיתיים מ-/api/memory ===== */
 const hardware = [
   {title:'מעבד', sub:'Ryzen 5 9600X', pct:28, color:'c-blue',
    foot:['3.9 GHz','54°C'],
@@ -225,17 +225,40 @@ function renderHardware(){
 }
 renderHardware();
 
-/* כפתור רענון: מסתובב ומעדכן מספרים לדוגמה */
-document.getElementById('refreshBtn').onclick = e => {
+/* נתונים אמיתיים: RAM מ-/proc דרך מנהל המודלים, VRAM מ-nvidia-smi */
+function parseKb(text){
+  const m = String(text || '').match(/([\d.]+)\s*kB/);
+  return m ? parseFloat(m[1]) : null;
+}
+async function loadMemory(){
+  try {
+    const res = await fetch('/api/memory');
+    const data = await res.json();
+    const totalKb = parseKb(data.ram && data.ram.MemTotal);
+    const availKb = parseKb(data.ram && data.ram.MemAvailable);
+    if(totalKb && availKb !== null){
+      const usedGb = (totalKb - availKb) / 1048576;
+      const totalGb = totalKb / 1048576;
+      hardware[1].pct = Math.round(usedGb / totalGb * 100);
+      hardware[1].foot = [usedGb.toFixed(1) + ' / ' + totalGb.toFixed(0) + ' GB', 'DDR5'];
+    }
+    const vram = String(data.vram_total || '').match(/([\d.]+)\s*MiB,\s*([\d.]+)\s*MiB/);
+    if(vram){
+      const used = parseFloat(vram[1]), total = parseFloat(vram[2]);
+      hardware[2].pct = Math.round(used / total * 100);
+      hardware[2].foot = [(used / 1024).toFixed(1) + ' / ' + (total / 1024).toFixed(0) + ' GB', 'VRAM'];
+    }
+    renderHardware();
+  } catch (err) { /* נשארים עם המספרים האחרונים */ }
+}
+loadMemory();
+
+/* כפתור רענון: מסתובב וטוען נתונים אמיתיים */
+document.getElementById('refreshBtn').onclick = async e => {
   const btn = e.currentTarget;
   btn.classList.add('spinning');
-  setTimeout(() => {
-    hardware.forEach(h => {
-      h.pct = Math.max(5, Math.min(95, h.pct + Math.round((Math.random() - .5) * 14)));
-    });
-    renderHardware();
-    btn.classList.remove('spinning');
-  }, 700);
+  await loadMemory();
+  btn.classList.remove('spinning');
 };
 
 /* מתג גישה מרחוק */
