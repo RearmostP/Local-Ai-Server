@@ -15,17 +15,24 @@ def loaded_engine(engines):
     return None
 
 
-def chat(engines, messages, model=None):
+def chat(engines, messages, model=None, tools=None):
     name = loaded_engine(engines)
     if not name:
         return {"error": "no brain loaded"}
 
     url = engines.definitions[name]["url"].rstrip("/") + "/v1/chat/completions"
-    payload = json.dumps({
+    body = {
         "model": model or "default",
         "messages": messages,
         "stream": False,
-    }).encode()
+    }
+    if tools:
+        # Native function calling. Basalt returns tool_calls in the
+        # assistant message; the agents service executes them through
+        # the tools service and feeds results back.
+        body["tools"] = tools
+        body["tool_choice"] = "auto"
+    payload = json.dumps(body).encode()
     request = urllib.request.Request(
         url, data=payload, headers={"Content-Type": "application/json"})
     try:
@@ -35,7 +42,8 @@ def chat(engines, messages, model=None):
         return {"error": f"engine {name} failed: {error}"}
 
     try:
-        content = result["choices"][0]["message"]["content"]
+        message = result["choices"][0]["message"]
     except Exception:
         return {"error": "unexpected engine reply", "raw": result}
-    return {"engine": name, "content": content}
+    return {"engine": name, "content": message.get("content") or "",
+            "message": message}

@@ -43,7 +43,8 @@ def make_handler(engines):
 
             if self.path == "/chat":
                 self.send_json(brain_chat(
-                    engines, request.get("messages", []), request.get("model")))
+                    engines, request.get("messages", []), request.get("model"),
+                    tools=request.get("tools")))
                 return
 
             engine = request.get("engine")
