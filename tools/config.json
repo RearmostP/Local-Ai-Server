@@ -1,9 +1,20 @@
 {
-    "port": 18104,
-    "tools": [
-        "web_search",
-        "fetch_url",
-        "view_image",
-        "extract_file"
-    ]
+  "port": 18113,
+  "allowed_dirs": [
+    "/home/muse/new-system/workspace"
+  ],
+  "tool_levels": {
+    "read_file": "always",
+    "list_dir": "always",
+    "web_search": "always",
+    "web_fetch": "always",
+    "write_file": "allowed_dir",
+    "edit_file": "allowed_dir",
+    "exec": "allowed_dir"
+  },
+  "result_limit_chars": 14000,
+  "exec_timeout_seconds": 60,
+  "exec_timeout_max_seconds": 300,
+  "log_file": "tools.log.jsonl",
+  "exec_sandbox": true
 }
