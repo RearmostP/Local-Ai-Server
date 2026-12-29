@@ -1,0 +1,5 @@
+{
+    "control_url": "http://127.0.0.1:11436",
+    "hardware_monitor": true,
+    "port": 11436
+}

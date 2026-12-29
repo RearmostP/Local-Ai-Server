@@ -1,0 +1,6 @@
+{
+    "agents_dir": "/srv/ai/agent-home",
+    "model_manager_url": "http://127.0.0.1:18110",
+    "port": 18111,
+    "tools_url": "http://127.0.0.1:18104"
+}

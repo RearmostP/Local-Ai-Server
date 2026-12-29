@@ -1,0 +1,9 @@
+{
+    "port": 18104,
+    "tools": [
+        "web_search",
+        "fetch_url",
+        "view_image",
+        "extract_file"
+    ]
+}

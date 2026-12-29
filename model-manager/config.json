@@ -1,0 +1,27 @@
+{
+    "engines": {
+        "basalt": {
+            "args": [
+                "--ple-io",
+                "direct",
+                "--ram-reserve-mib",
+                "4096",
+                "--max-context",
+                "524288",
+                "--max-running",
+                "1"
+            ],
+            "url": "http://127.0.0.1:18106",
+            "weights_dir": "/srv/ai/basalt/models"
+        },
+        "comfyui": {
+            "url": "http://127.0.0.1:8189",
+            "weights_dir": "/srv/ai/models"
+        },
+        "ollama": {
+            "url": "http://127.0.0.1:11434",
+            "weights_dir": "/mnt/win_d/AI/models"
+        }
+    },
+    "port": 18110
+}
