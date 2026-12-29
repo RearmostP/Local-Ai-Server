@@ -18,7 +18,10 @@ def workspace_of(config, definition):
     return os.path.join(config["agents_dir"], definition["id"])
 
 
-def chat(config, registry, agent_id, session_id, text):
+def chat(config, registry, agent_id, session_id, text, root=False):
+    # Root is a per-chat switch from the interface. It is recorded
+    # and returned, but it is not operating system root access,
+    # and it does not change tools yet.
     definition = registry.get(agent_id)
     if not definition:
         return {"error": f"unknown agent: {agent_id}"}
@@ -45,4 +48,5 @@ def chat(config, registry, agent_id, session_id, text):
 
     reply = result.get("content", "")
     append_session(workspace, session_id, {"role": "assistant", "content": reply})
-    return {"agent": agent_id, "reply": reply, "layers": built["layers"]}
+    return {"agent": agent_id, "reply": reply, "layers": built["layers"],
+            "root": root}

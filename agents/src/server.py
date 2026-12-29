@@ -49,7 +49,8 @@ def make_handler(config, registry):
                     config, registry,
                     request.get("agent", "adam"),
                     request.get("session", "default"),
-                    request.get("text", "")))
+                    request.get("text", ""),
+                    root=bool(request.get("root", False))))
             else:
                 self.send_json({"error": "not found"}, 404)
 
