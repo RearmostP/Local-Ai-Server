@@ -2,5 +2,30 @@
     "agents_dir": "/srv/ai/agent-home",
     "model_manager_url": "http://127.0.0.1:18110",
     "port": 18111,
-    "tools_url": "http://127.0.0.1:18104"
+    "tools_url": "http://127.0.0.1:18104",
+    "agents": [
+        {
+            "id": "adam",
+            "name": "אדם",
+            "root": false,
+            "personality_file": "/srv/ai/agent-home/personality.md",
+            "memory_dir": "/srv/ai/agent-home/adam",
+            "tools": [
+                "web_search",
+                "web_open"
+            ],
+            "model": "basalt-qwen4"
+        },
+        {
+            "id": "root",
+            "name": "רוט",
+            "root": true,
+            "personality_file": "/srv/ai/agent-home/root/personality.md",
+            "memory_dir": "/srv/ai/agent-home/root",
+            "tools": [
+                "*"
+            ],
+            "model": "basalt-qwen4"
+        }
+    ]
 }
