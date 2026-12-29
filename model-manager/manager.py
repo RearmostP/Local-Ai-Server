@@ -137,6 +137,10 @@ def start_engine(name):
 
 
 def stop_engine(name):
+    cmd = ENGINES[name].get("stop_cmd")
+    if cmd:
+        subprocess.run(cmd, shell=True, timeout=60,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     proc = state[name].get("proc")
     if proc and proc.poll() is None:
         proc.terminate()
