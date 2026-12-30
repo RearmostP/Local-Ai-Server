@@ -10,14 +10,14 @@
 #
 # Layout under the dedicated user's home (~/ai-system/):
 #   services/   model-manager, agents, tools, web, shared/ (code only)
-#   workspace/  agents/adam (SOUL, USER, memory, sessions) and
-#               conversations/<agent>/<session>/attachments/
+#   workspace/  agents/<id>/ personality.md, memory.md (approved),
+#               conversations/<session>/ closed sandbox, workspace/
 #   data/       checkpoints/
 #   logs/       by owner: model-manager/ agents/ tools/ web/ engines/
 #   config/     system.json, engines.json, secrets.json (600)
 #   engines/    basalt/, ollama/ (downloaded binaries, no models)
 #   models/     basalt/, ollama/ (weights placeholder, not in git)
-#   4. Creates workspace directories and the first agent (Adam).
+#   4. Creates workspace directories and the seed agents.
 #   5. Generates config/secrets.json (600) if missing, migrating
 #      legacy token files when they exist. Then prompts (hidden
 #      input) for a Tailscale auth key; Enter skips, and
@@ -277,25 +277,52 @@ copy_services() {
 }
 
 create_directories() {
-  local dir
-  for dir in services workspace workspace/agents workspace/agents/adam \
-             workspace/agents/adam/memory workspace/agents/adam/sessions \
-             workspace/conversations data data/checkpoints data/tailnet \
+  local dir agent
+  for dir in services workspace workspace/agents \
+             data data/checkpoints data/tailnet \
              logs logs/model-manager logs/agents logs/tools logs/web logs/tailnet \
              logs/engines config engines engines/basalt engines/ollama \
              models models/basalt models/ollama; do
     run mkdir -p "$PREFIX/$dir"
   done
-  # First agent files, only if missing: never overwrite memory.
+  # Seed agents: general, code, search, consult. Each is a
+  # separate personality with its own folder. Files are created
+  # only if missing: an install never overwrites memory.
+  for agent in general code search consult; do
+    run mkdir -p "$PREFIX/workspace/agents/$agent/conversations" \
+                 "$PREFIX/workspace/agents/$agent/workspace"
+  done
   if [ "$DRY_RUN" -eq 0 ]; then
-    local adam="$PREFIX/workspace/agents/adam"
-    [ -f "$adam/SOUL.md" ] || cat > "$adam/SOUL.md" <<'EOF'
-# אדם
-
-אישיות טכנית וישירה. עונה בעברית, קצר ולעניין, בלי תפריט פתיחה.
-EOF
-    [ -f "$adam/USER.md" ] || printf '# המשתמש\n\n' > "$adam/USER.md"
-    [ -f "$adam/memory/MEMORY.md" ] || printf '# זיכרון\n\n' > "$adam/memory/MEMORY.md"
+    PREFIX="$PREFIX" SOURCE_DIR="$SCRIPT_DIR" python3 - <<'PYEOF'
+import json, os
+prefix = os.environ["PREFIX"]
+source = os.environ["SOURCE_DIR"]
+seeds = [("general", "כללי", True), ("code", "קוד", True),
+         ("search", "חיפוש", False), ("consult", "התייעצות", False)]
+for agent_id, name, root_capable in seeds:
+    home = os.path.join(prefix, "workspace", "agents", agent_id)
+    personality = os.path.join(home, "personality.md")
+    if not os.path.exists(personality):
+        template = os.path.join(source, "agents", "templates",
+                                agent_id + ".md")
+        text = ""
+        if os.path.exists(template):
+            with open(template, encoding="utf-8") as f:
+                text = f.read()
+        with open(personality, "w", encoding="utf-8") as f:
+            f.write(text or "# " + name + chr(10))
+    memory = os.path.join(home, "memory.md")
+    if not os.path.exists(memory):
+        with open(memory, "w", encoding="utf-8") as f:
+            f.write("# זיכרון מאושר" + chr(10) + chr(10))
+    meta = os.path.join(home, "agent.json")
+    if not os.path.exists(meta):
+        with open(meta, "w", encoding="utf-8") as f:
+            json.dump({"id": agent_id, "name": name,
+                       "root_capable": root_capable},
+                      f, ensure_ascii=False, indent=2)
+            f.write(chr(10))
+PYEOF
   fi
 }
 
@@ -328,7 +355,7 @@ for key, legacy in (("internal_token", ".internal-token"),
 path = os.path.join(prefix, "config", "secrets.json")
 with open(path, "w", encoding="utf-8") as f:
     json.dump(values, f, indent=2)
-    f.write("\n")
+    f.write(chr(10))
 PYEOF
   fi
   run chmod 600 "$PREFIX/config/secrets.json"
@@ -414,7 +441,7 @@ try:
     os.fchmod(fd, 0o600)
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         json.dump(values, f, indent=2)
-        f.write("\n")
+        f.write(chr(10))
     os.replace(tmp, path)
 except BaseException:
     try:
@@ -467,20 +494,16 @@ def save(name, doc):
         return
     with open(path, "w", encoding="utf-8") as f:
         json.dump(doc, f, ensure_ascii=False, indent=2)
-        f.write("\n")
+        f.write(chr(10))
     print(f"wrote config/{name}")
 
 system = load_template("system.json")
 system["ports"] = {"model-manager": base, "agents": base + 1,
                    "web": base + 2, "tools": base + 3}
-# Paths stay relative to the prefix (system root). Agents: one
-# agent, Adam. Root is a per-chat switch, not an agent.
-system["agents"] = [{
-    "id": "adam", "name": "אדם", "root": False, "root_capable": True,
-    "tools": ["read_file", "write_file", "edit_file", "list_dir",
-              "exec", "web_search", "web_fetch"],
-    "model": "basalt-qwen4",
-}]
+# Paths stay relative to the prefix (system root). Seed agents
+# from the template; all may use all tools, permission level
+# differs per agent. Root is a per-chat switch, not an agent.
+# No agent names a model: the brain is interchangeable.
 save("system.json", system)
 
 engines = load_template("engines.json")
@@ -656,7 +679,7 @@ EOF
 
 Layout:
   $PREFIX/services/   code
-  $PREFIX/workspace/  agents, memory/sessions, conversations
+  $PREFIX/workspace/  agents/<id> personality, memory, conversations, workspace
   $PREFIX/data/       checkpoints
   $PREFIX/logs/       by owner: model-manager agents tools web engines
   $PREFIX/config/     system.json engines.json secrets.json (600)

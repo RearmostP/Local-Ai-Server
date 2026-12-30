@@ -9,6 +9,7 @@ Code lives in src/, one topic per file:
   src/start_engine.py   starting an engine (validation, guard, load)
   src/stop_engine.py    stopping engines, emergency unload
   src/brain.py          chat through whichever engine is loaded
+  src/cancellation.py   shim to shared/cancellation.py (stop generation)
   src/guards.py         protection mechanisms
   src/memory.py         memory scan tool
   src/errors.py         private error logging, one format
