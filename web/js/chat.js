@@ -22,12 +22,26 @@ function addAgentMessage(text){
   c.appendChild(el); scrollMessages();
 }
 /* מעבר שיחה/אג'נט/מנוע מנקה את זיכרון המודל בשרת.
-   הפרומפט נבנה מהדיסק בכל תור, אז אין מה שיישאר מהשיחה הקודמת. */
+   הפרומפט נבנה מהדיסק בכל תור, אז אין מה שיישאר מהשיחה הקודמת.
+   הצלחה רק כשהשרת מאשר reset בלי brain_reset: false — תשובה
+   עם reset: true אבל brain_reset: false אינה ניקוי מלא, והממשק
+   לא מציג אותה ככזו. המעבר עצמו לא נכשל בגלל ניקוי, אבל
+   המשתמש רואה שהניקוי לא אושר. מחזיר true/false. */
 async function resetModelContext(reason) {
+  let confirmed = false;
   try {
-    await apiPost('/api/context/reset', {
+    const data = await apiPost('/api/context/reset', {
       agent: AppState.agent, session: AppState.session, reason});
-  } catch (e) { /* המעבר עצמו לא נכשל בגלל ניקוי */ }
+    confirmed = !!(data && data.reset === true &&
+      data.brain_reset !== false && !data.error);
+  } catch (e) { confirmed = false; }
+  if (!confirmed && reason !== 'engine') {
+    /* במעבר מנוע מנהל המודלים מאפס בעצמו בהדלקה/כיבוי/חירום,
+       והקריאה מכאן היא גיבוי; אחרי פריקה אין מוח לאפס, אז
+       אזהרה שם הייתה מטעה. במעבר שיחה/אג'נט האזהרה אמיתית. */
+    showToast('המעבר בוצע, אבל ניקוי זיכרון המודל לא אושר');
+  }
+  return confirmed;
 }
 function newChat() {
   AppState.session = 'web-' + Date.now();
