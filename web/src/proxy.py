@@ -43,6 +43,7 @@ def agent_chat(config, request):
         "session": request.get("session", "default"),
         "text": request.get("text", ""),
         "root": bool(request.get("root", False)),
+        "attachment": request.get("attachment"),
     }
     return call_json(
         config["agents_url"].rstrip("/") + "/chat", payload, timeout=300)
@@ -54,3 +55,32 @@ def model_memory(config):
 
 def model_status(config):
     return call_json(config["model_manager_url"].rstrip("/") + "/status")
+
+
+def agent_sessions(config, agent):
+    return call_json(config["agents_url"].rstrip("/") +
+                     f"/sessions?agent={agent}")
+
+
+def agent_session(config, agent, session):
+    return call_json(config["agents_url"].rstrip("/") +
+                     f"/session?agent={agent}&session={session}")
+
+
+def agent_session_delete(config, request):
+    payload = {
+        "agent": request.get("agent", "adam"),
+        "session": request.get("session", ""),
+    }
+    return call_json(config["agents_url"].rstrip("/") + "/session/delete",
+                     payload)
+
+
+def engine_start(config, request):
+    return call_json(config["model_manager_url"].rstrip("/") + "/start",
+                     {"engine": request.get("engine", "")}, timeout=180)
+
+
+def engine_stop(config, request):
+    return call_json(config["model_manager_url"].rstrip("/") + "/stop",
+                     {"engine": request.get("engine", "")}, timeout=180)
