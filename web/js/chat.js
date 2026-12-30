@@ -21,8 +21,17 @@ function addAgentMessage(text){
   el.firstChild.innerHTML = markdown(text);
   c.appendChild(el); scrollMessages();
 }
+/* מעבר שיחה/אג'נט/מנוע מנקה את זיכרון המודל בשרת.
+   הפרומפט נבנה מהדיסק בכל תור, אז אין מה שיישאר מהשיחה הקודמת. */
+async function resetModelContext(reason) {
+  try {
+    await apiPost('/api/context/reset', {
+      agent: AppState.agent, session: AppState.session, reason});
+  } catch (e) { /* המעבר עצמו לא נכשל בגלל ניקוי */ }
+}
 function newChat() {
   AppState.session = 'web-' + Date.now();
+  resetModelContext('new-conversation');
   document.getElementById('messagesContainer').innerHTML =
     '<div class="empty-chat">שיחה חדשה מוכנה.</div>';
   if (isMobile()) toggleSidebar(false);
@@ -70,6 +79,66 @@ function restoreInput(rawText, att) {
     document.getElementById('attachChip').classList.remove('hidden');
   }
 }
+/* עצירת תשובה: לכל שליחה request_id שעובר עד המנוע. כפתור
+   העצירה שולח אותו ל-/api/chat/stop, השרת סוגר את החיבור
+   למוח, והבקשה המקורית חוזרת עם stopped. אין טקסט חלקי:
+   הייצור לא מוזרם, אז המצב הוא "[התשובה נעצרה]" ברור. */
+const SEND_ICON = '<svg class="icon-sm" fill="none" stroke="currentColor" ' +
+  'stroke-width="2.4" viewBox="0 0 24 24"><path stroke-linecap="round" ' +
+  'stroke-linejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3" /></svg>';
+const STOP_ICON = '<svg class="icon-sm" viewBox="0 0 24 24" ' +
+  'fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2" /></svg>';
+function newRequestId() {
+  if (window.crypto && crypto.randomUUID) return crypto.randomUUID();
+  return 'req-' + Date.now() + '-' +
+    Math.random().toString(36).slice(2, 12);
+}
+function setSendingUi(sending, stopping) {
+  const btn = document.getElementById('sendBtn');
+  if (btn) {
+    btn.innerHTML = sending ? STOP_ICON : SEND_ICON;
+    btn.classList.toggle('stop-mode', !!sending);
+    btn.title = sending ? 'עצור תשובה' : 'שלח';
+    btn.disabled = !!stopping;
+  }
+  document.querySelectorAll('.stop-btn').forEach(b => {
+    b.disabled = !!stopping;
+    b.textContent = stopping ? 'עוצר…' : 'עצור';
+  });
+}
+function sendOrStop() {
+  if (AppState.sending) stopResponse();
+  else sendMessage();
+}
+async function stopResponse() {
+  const current = AppState.currentRequest;
+  if (!current || current.stopping) return;
+  current.stopping = true;
+  setSendingUi(true, true);
+  try {
+    const data = await apiPost('/api/chat/stop', {
+      agent: current.agent, session: current.session,
+      request_id: current.id,
+    });
+    if (data.cancelled) {
+      showToast('עוצר את התשובה…');
+      /* השרת אישר עצירה: הבקשה המקורית אמורה לחזור מיד עם
+         stopped. אם היא לא חוזרת, מנתקים מקומית במקום
+         להשאיר ממשק תקוע על אנימציית חשיבה. */
+      current.abortTimer = setTimeout(() => {
+        current.stoppedLocally = true;
+        current.controller.abort();
+      }, 10000);
+      return;
+    }
+    throw new Error(data.error || 'stop refused');
+  } catch (e) {
+    /* עצירה בשרת נכשלה: לפחות הממשק עוצר. השיחה בשרת עלולה
+       להשלים ולהישמר; ההיסטוריה תראה את האמת בריענון. */
+    current.stoppedLocally = true;
+    current.controller.abort();
+  }
+}
 async function sendMessage() {
   const input = document.getElementById('promptInput');
   const rawText = input.value;
@@ -80,7 +149,14 @@ async function sendMessage() {
     showToast('האג׳נט עוד לא נטען מהשרת, נסה שוב בעוד רגע');
     return;
   }
+  const current = {
+    id: newRequestId(), agent: AppState.agent,
+    session: AppState.session, controller: new AbortController(),
+    stopping: false, stoppedLocally: false, abortTimer: null,
+  };
+  AppState.currentRequest = current;
   AppState.sending = true;
+  setSendingUi(true, false);
   input.value = '';
   clearAttachment();
   const c = document.getElementById('messagesContainer');
@@ -93,20 +169,33 @@ async function sendMessage() {
     '<span class="thinking-dot dot-1"></span>' +
     '<span class="thinking-dot dot-2"></span>' +
     '<span class="thinking-dot dot-3"></span>';
+  const stopBtn = document.createElement('button');
+  stopBtn.className = 'stop-btn';
+  stopBtn.type = 'button';
+  stopBtn.textContent = 'עצור';
+  stopBtn.title = 'עצור תשובה';
+  stopBtn.onclick = stopResponse;
+  thinking.appendChild(stopBtn);
   c.appendChild(thinking); scrollMessages();
   const started = performance.now();
   try {
     const data = await apiPost('/api/chat', {
-      agent: AppState.agent, session: AppState.session,
+      agent: current.agent, session: current.session,
       text, root: AppState.rootMode, attachment: att || null,
-    });
+      request_id: current.id,
+    }, {signal: current.controller.signal});
     thinking.remove();
     const secs = Math.max(1, Math.round((performance.now() - started) / 1000));
     const thought = document.createElement('div');
     thought.className = 'msg-wrap thought-line';
-    thought.textContent = 'Thought for ' + secs + 's';
+    thought.textContent = data.stopped
+      ? 'נעצר אחרי ' + secs + 's'
+      : 'Thought for ' + secs + 's';
     c.appendChild(thought);
-    if (data.reply) {
+    if (data.stopped) {
+      addAgentMessage(data.reply || '[התשובה נעצרה]');
+      loadHistory();
+    } else if (data.reply) {
       addAgentMessage(data.reply);
       loadHistory();
     } else {
@@ -116,11 +205,24 @@ async function sendMessage() {
     }
   } catch (err) {
     thinking.remove();
-    restoreInput(rawText, att);
-    addAgentMessage('החיבור לשרת נכשל. בדוק ש-Tailscale דלוק ונסה שוב.' +
-      ' הטקסט והקובץ הוחזרו לשדה.');
+    if (err && err.name === 'AbortError' && current.stoppedLocally) {
+      const secs = Math.max(1, Math.round((performance.now() - started) / 1000));
+      const thought = document.createElement('div');
+      thought.className = 'msg-wrap thought-line';
+      thought.textContent = 'נעצר אחרי ' + secs + 's';
+      c.appendChild(thought);
+      addAgentMessage('[התשובה נעצרה]');
+      loadHistory();
+    } else {
+      restoreInput(rawText, att);
+      addAgentMessage('החיבור לשרת נכשל. בדוק ש-Tailscale דלוק ונסה שוב.' +
+        ' הטקסט והקובץ הוחזרו לשדה.');
+    }
   } finally {
+    if (current.abortTimer) clearTimeout(current.abortTimer);
+    if (AppState.currentRequest === current) AppState.currentRequest = null;
     AppState.sending = false;
+    setSendingUi(false, false);
   }
 }
 /* היסטוריה אמיתית מה-sessions של האג'נט, עם חיפוש בכותרת ובתוכן */
@@ -171,6 +273,7 @@ async function selectChat(el, sessionId) {
                               '&session=' + encodeURIComponent(sessionId));
     /* עוברים session רק אחרי טעינה מוצלחת, לא על שיחה שנכשלה */
     AppState.session = sessionId;
+    resetModelContext('conversation');
     const c = document.getElementById('messagesContainer');
     c.innerHTML = '';
     (data.messages || []).forEach(m => {
@@ -255,4 +358,43 @@ async function confirmDeleteChat() {
       showToast('המחיקה נכשלה: ' + (data.error || 'שגיאה'));
     }
   } catch (e) { showToast('המחיקה נכשלה, החיבור לשרת נכשל'); }
+}
+
+/* סיכום שיחה לזיכרון: המוח מציע, דוד מאשר. שום דבר לא נכתב
+   ל-memory.md לפני האישור, והטקסט ניתן לעריכה לפני שמירה. */
+let pendingMemory = null;
+async function proposeMemory() {
+  if (!pendingDelete) return;
+  const session = pendingDelete;
+  closeDeleteConfirm();
+  showToast('מסכם את השיחה לזיכרון…');
+  try {
+    const data = await apiPost('/api/memory/propose',
+      {agent: AppState.agent, session: session.id});
+    if (!data.proposal) {
+      showToast('הסיכום נכשל: ' + (data.error || 'שגיאה')); return;
+    }
+    pendingMemory = session;
+    document.getElementById('memoryProposalInput').value = data.proposal;
+    document.getElementById('memoryBackdrop').classList.remove('hidden');
+    document.getElementById('memorySheet').classList.remove('hidden');
+  } catch (e) { showToast('הסיכום נכשל, החיבור לשרת נכשל'); }
+}
+function closeMemoryProposal() {
+  pendingMemory = null;
+  document.getElementById('memoryBackdrop').classList.add('hidden');
+  document.getElementById('memorySheet').classList.add('hidden');
+}
+async function approveMemory() {
+  if (!pendingMemory) return;
+  const session = pendingMemory;
+  const proposal = document.getElementById('memoryProposalInput').value.trim();
+  if (!proposal) { showToast('אין טקסט לאשר'); return; }
+  closeMemoryProposal();
+  try {
+    const data = await apiPost('/api/memory/approve',
+      {agent: AppState.agent, session: session.id, proposal});
+    showToast(data.written ? 'נשמר בזיכרון האג׳נט'
+                           : 'השמירה נכשלה: ' + (data.error || 'שגיאה'));
+  } catch (e) { showToast('השמירה נכשלה, החיבור לשרת נכשל'); }
 }

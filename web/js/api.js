@@ -17,7 +17,7 @@ async function apiGet(path) {
   }
   return data;
 }
-async function apiPost(path, body) {
+async function apiPost(path, body, options) {
   const res = await fetch(path, {
     method: 'POST',
     headers: {
@@ -25,6 +25,7 @@ async function apiPost(path, body) {
       'X-CSRF-Token': csrfToken(),
     },
     body: JSON.stringify(body || {}),
+    signal: options && options.signal,
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok && !data.error) data.error = 'HTTP ' + res.status;

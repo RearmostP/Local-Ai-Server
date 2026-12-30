@@ -93,7 +93,7 @@
             class="prompt-input" />
 
           <!-- Send Button -->
-          <button onclick="sendMessage()" class="send-btn" title="שלח">
+          <button id="sendBtn" onclick="sendOrStop()" class="send-btn" title="שלח">
             <svg class="icon-sm" fill="none" stroke="currentColor" stroke-width="2.4" viewBox="0 0 24 24">
               <path stroke-linecap="round" stroke-linejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3" />
             </svg>
@@ -302,7 +302,7 @@
               <div class="row-sub">מודל טעון כרגע ב-VRAM</div>
               <div id="activeModelName" class="loaded-name mono">—</div>
             </div>
-            <button id="unloadBtn" onclick="unloadModel()" class="unload-btn">
+            <button id="unloadBtn" onclick="unloadModel()" class="unload-btn" disabled title="אין מודל טעון">
               Unload
             </button>
           </div>
@@ -344,6 +344,26 @@
           <div class="agents-empty">
             <div id="agentList" style="width:100%"></div>
           </div>
+          <div class="card">
+            <div class="section-title">אג׳נט חדש</div>
+            <div class="field">
+              <label class="row-sub">מזהה (אנגלית, בלי רווחים)</label>
+              <input id="newAgentId" type="text" dir="ltr" class="mono" placeholder="code" />
+            </div>
+            <div class="field">
+              <label class="row-sub">שם</label>
+              <input id="newAgentName" type="text" placeholder="קוד" />
+            </div>
+            <div class="field">
+              <label class="row-sub">אישיות והוראות תפקיד</label>
+              <textarea id="newAgentPersonality" rows="5" style="width:100%;resize:vertical"
+                placeholder="מי האג׳נט הזה ואיך הוא עובד…"></textarea>
+            </div>
+            <label class="row-sub">
+              <input id="newAgentRoot" type="checkbox" /> מותר Root בשיחה
+            </label>
+            <button onclick="createAgent()" class="primary-btn">צור אג׳נט</button>
+          </div>
         </div>
 
       </div>
@@ -359,8 +379,20 @@
       placeholder="שם חדש לשיחה" autocomplete="off"
       onkeydown="if(event.key==='Enter') confirmRenameChat()" />
     <button id="renameConfirmBtn" class="rename-confirm" onclick="confirmRenameChat()">שמור שם</button>
+    <button id="memoryProposeBtn" class="rename-confirm" onclick="proposeMemory()">סכם לזיכרון האג׳נט</button>
     <button id="deleteConfirmBtn" class="delete-confirm" onclick="confirmDeleteChat()">מחק שיחה</button>
     <button class="delete-cancel" onclick="closeDeleteConfirm()">ביטול</button>
+  </div>
+
+  <!-- Memory proposal: brain summarizes, David approves -->
+  <div id="memoryBackdrop" class="delete-backdrop hidden" onclick="closeMemoryProposal()"></div>
+  <div id="memorySheet" class="delete-sheet hidden">
+    <div class="delete-title">סיכום לזיכרון</div>
+    <div class="delete-sub">רק מה שתאשר כאן ייכנס לזיכרון האג׳נט וייקרא בשיחות הבאות</div>
+    <textarea id="memoryProposalInput" class="rename-input" rows="8"
+      style="width:100%;resize:vertical"></textarea>
+    <button class="rename-confirm" onclick="approveMemory()">אשר ושמור בזיכרון</button>
+    <button class="delete-cancel" onclick="closeMemoryProposal()">ביטול, לא לשמור</button>
   </div>
 
   <!-- Emergency Unload Confirm -->

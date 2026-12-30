@@ -124,3 +124,14 @@
 .msg-text.md .hljs-deletion{color:#f7768e}
 .msg-text.md .hljs-emphasis{font-style:italic}
 .msg-text.md .hljs-strong{font-weight:600}
+
+/* עצירת תשובה: כפתור בשורת החשיבה, וכפתור השליחה הופך לעצירה */
+.stop-btn{
+  margin-inline-start:10px;padding:5px 14px;border-radius:9999px;
+  border:1px solid rgba(255,255,255,.18);color:var(--text-primary);
+  font-size:13px;font-weight:500;transition:background .15s,opacity .15s;
+}
+.stop-btn:hover{background:rgba(255,255,255,.08)}
+.stop-btn:disabled{opacity:.5}
+.send-btn.stop-mode{background:var(--text-primary)}
+.send-btn:disabled{opacity:.5}

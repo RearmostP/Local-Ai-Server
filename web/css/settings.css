@@ -174,3 +174,8 @@
   display:flex;flex-direction:column;align-items:center;justify-content:center;
   text-align:center;padding:0 24px;color:var(--text-secondary);font-size:14px;
 }
+
+/* Unload מושבת כשאין מודל טעון, ושם מודל קצר עם לחיצה ארוכה */
+.unload-btn:disabled{opacity:.35;cursor:default}
+.unload-btn:disabled:hover{background:transparent}
+.loaded-name,.model-name{cursor:default;-webkit-user-select:none;user-select:none}
