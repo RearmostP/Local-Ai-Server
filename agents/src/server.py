@@ -9,11 +9,13 @@ the brain. Until then this service owns the definitions and the
 checkpoint the model manager already asks for.
 """
 import json
+from urllib.parse import parse_qs, urlparse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from chat import chat
 from checkpoint import checkpoint_all
 from registry import Registry
+from sessions import delete_session, list_sessions, read_session
 
 
 def make_handler(config, registry):
@@ -30,7 +32,16 @@ def make_handler(config, registry):
             self.wfile.write(body)
 
         def do_GET(self):
-            if self.path in ("/status", "/agents"):
+            parsed = urlparse(self.path)
+            query = parse_qs(parsed.query)
+            if parsed.path == "/sessions":
+                self.send_json(list_sessions(
+                    config, registry, query.get("agent", ["adam"])[0]))
+            elif parsed.path == "/session":
+                self.send_json(read_session(
+                    config, registry, query.get("agent", ["adam"])[0],
+                    query.get("session", [""])[0]))
+            elif self.path in ("/status", "/agents"):
                 self.send_json({"agents": registry.list_agents()})
             else:
                 self.send_json({"error": "not found"}, 404)
@@ -42,7 +53,12 @@ def make_handler(config, registry):
             except Exception:
                 request = {}
 
-            if self.path == "/checkpoint":
+            if self.path == "/session/delete":
+                self.send_json(delete_session(
+                    config, registry,
+                    request.get("agent", "adam"),
+                    request.get("session", "")))
+            elif self.path == "/checkpoint":
                 self.send_json({"checkpoint": checkpoint_all(registry)})
             elif self.path == "/chat":
                 self.send_json(chat(
@@ -50,7 +66,8 @@ def make_handler(config, registry):
                     request.get("agent", "adam"),
                     request.get("session", "default"),
                     request.get("text", ""),
-                    root=bool(request.get("root", False))))
+                    root=bool(request.get("root", False)),
+                    attachment=request.get("attachment")))
             else:
                 self.send_json({"error": "not found"}, 404)
 
