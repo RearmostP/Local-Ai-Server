@@ -8,6 +8,7 @@ Code lives in src/, one topic per file:
   src/files.py        read / write / edit / list
   src/shell.py        exec with timeout
   src/web.py          web_search / web_fetch, no API keys
+  src/tokens.py       internal/root token files, fail closed
   src/server.py       HTTP interface, call log
 
 One service gives every tool, so every bug maps to one log in one

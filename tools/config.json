@@ -16,5 +16,15 @@
   "exec_timeout_seconds": 60,
   "exec_timeout_max_seconds": 300,
   "log_file": "tools.log.jsonl",
-  "exec_sandbox": true
+  "exec_sandbox": true,
+  "internal_token_file": "../.internal-token",
+  "root_token_file": "../.root-token",
+  "exec_output_limit_bytes": 262144,
+  "edit_max_bytes": 5242880,
+  "web_search_max_bytes": 2000000,
+  "web_fetch_max_bytes": 3000000,
+  "web_timeout_seconds": 25,
+  "web_max_redirects": 5,
+  "web_search_attempts": 5,
+  "web_search_max_results": 8
 }
