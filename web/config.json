@@ -1,7 +1,12 @@
 {
     "agents_url": "http://127.0.0.1:18111",
+    "csrf_token_file": "../.csrf-token",
     "hardware_monitor": true,
+    "internal_token_file": "../.internal-token",
     "model_manager_url": "http://127.0.0.1:18110",
+    "chat_proxy_timeout_seconds": 960,
+    "engine_start_timeout_seconds": 1800,
     "port": 18112,
+    "root_token_file": "../.root-token",
     "static_dir": "."
 }
