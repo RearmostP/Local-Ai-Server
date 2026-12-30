@@ -14,7 +14,12 @@ POST /api/engine/start|stop  {engine} -> model manager
 POST /api/engine/emergency-unload  {} -> unload everything
 POST /api/session/delete     {agent, session} -> agents service
 POST /api/session/rename     {agent, session, title} -> agents service
-POST /api/agents/create      {id, name, personality, root_capable}
+POST /api/agents/create      {id, name, personality, root_capable,
+                              tool_profile, read_scope, template?}
+GET  /api/agents/templates   personality templates
+GET  /api/agents/detail      ?agent= personality + memory
+POST /api/agents/update      edit name/personality/memory/permissions
+POST /api/agents/delete      {id} (not default/last)
 POST /api/memory/propose     {agent, session} summary, writes nothing
 POST /api/memory/approve     {agent, session, proposal} David approves
 POST /api/context/reset      {agent, session, reason} clear model memory
@@ -43,6 +48,8 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from config import read_csrf_token
 from proxy import (agent_chat, agent_chat_stop, agent_create,
+                   agent_delete, agent_detail, agent_templates,
+                   agent_update,
                    agent_session, context_reset, memory_approve,
                    memory_propose,
                    agent_session_delete,
@@ -175,6 +182,13 @@ def make_handler(config):
             elif path == "/api/agents":
                 code, obj = agents_status(config)
                 self.send_json(obj, code)
+            elif path == "/api/agents/templates":
+                code, obj = agent_templates(config)
+                self.send_json(obj, code)
+            elif path == "/api/agents/detail":
+                code, obj = agent_detail(
+                    config, query.get("agent", [""])[0])
+                self.send_json(obj, code)
             elif path == "/api/memory":
                 code, obj = model_memory(config)
                 self.send_json(obj, code)
@@ -217,6 +231,12 @@ def make_handler(config):
                 return
             if path == "/api/agents/create":
                 code, obj = agent_create(config, request)
+                self.send_json(obj, code)
+            elif path == "/api/agents/update":
+                code, obj = agent_update(config, request)
+                self.send_json(obj, code)
+            elif path == "/api/agents/delete":
+                code, obj = agent_delete(config, request)
                 self.send_json(obj, code)
             elif path == "/api/memory/propose":
                 code, obj = memory_propose(config, request)

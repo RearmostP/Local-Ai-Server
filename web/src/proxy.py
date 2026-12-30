@@ -216,10 +216,45 @@ def agent_create(config, request):
         "name": request.get("name", ""),
         "personality": request.get("personality", ""),
         "root_capable": bool(request.get("root_capable", False)),
+        "tool_profile": request.get("tool_profile", "standard"),
+        "read_scope": request.get("read_scope", "sandbox"),
+        "template": request.get("template"),
     }
     return call_json(
         config, config["agents_url"].rstrip("/") + "/agents/create",
         payload)
+
+
+def agent_templates(config):
+    return call_json(
+        config, config["agents_url"].rstrip("/") + "/agents/templates")
+
+
+def agent_detail(config, agent):
+    return call_json(
+        config, config["agents_url"].rstrip("/") +
+        "/agents/detail?agent=" + quote(str(agent), safe=""))
+
+
+def agent_update(config, request):
+    payload = {
+        "id": request.get("id", ""),
+        "name": request.get("name", ""),
+        "personality": request.get("personality", ""),
+        "memory": request.get("memory"),
+        "root_capable": bool(request.get("root_capable", False)),
+        "tool_profile": request.get("tool_profile", "standard"),
+        "read_scope": request.get("read_scope", "sandbox"),
+    }
+    return call_json(
+        config, config["agents_url"].rstrip("/") + "/agents/update",
+        payload)
+
+
+def agent_delete(config, request):
+    return call_json(
+        config, config["agents_url"].rstrip("/") + "/agents/delete",
+        {"id": request.get("id", "")})
 
 
 def memory_propose(config, request):
