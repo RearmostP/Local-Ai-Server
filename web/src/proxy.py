@@ -85,7 +85,7 @@ def agent_chat(config, request, csrf_valid=False):
     # CSRF-validated request; without that, root is forced off.
     root = bool(request.get("root", False)) and csrf_valid
     payload = {
-        "agent": request.get("agent", "adam"),
+        "agent": request.get("agent", ""),
         "session": request.get("session", "default"),
         "text": request.get("text", ""),
         "root": root,
@@ -117,9 +117,12 @@ def model_status(config):
     return call_json(config, config["model_manager_url"].rstrip("/") + "/status")
 
 
-def agent_sessions(config, agent):
-    return call_json(config, config["agents_url"].rstrip("/") +
-                     "/sessions?agent=" + quote(str(agent), safe=""))
+def agent_sessions(config, agent, query=""):
+    url = (config["agents_url"].rstrip("/") +
+           "/sessions?agent=" + quote(str(agent), safe=""))
+    if query:
+        url += "&q=" + quote(str(query), safe="")
+    return call_json(config, url)
 
 
 def agent_session(config, agent, session):
@@ -130,10 +133,20 @@ def agent_session(config, agent, session):
 
 def agent_session_delete(config, request):
     payload = {
-        "agent": request.get("agent", "adam"),
+        "agent": request.get("agent", ""),
         "session": request.get("session", ""),
     }
     return call_json(config, config["agents_url"].rstrip("/") + "/session/delete",
+                     payload)
+
+
+def agent_session_rename(config, request):
+    payload = {
+        "agent": request.get("agent", ""),
+        "session": request.get("session", ""),
+        "title": request.get("title", ""),
+    }
+    return call_json(config, config["agents_url"].rstrip("/") + "/session/rename",
                      payload)
 
 
@@ -153,3 +166,13 @@ def engine_start(config, request):
 def engine_stop(config, request):
     return call_json(config, config["model_manager_url"].rstrip("/") + "/stop",
                      {"engine": request.get("engine", "")}, timeout=180)
+
+
+def engine_emergency_unload(config):
+    # Stops every engine and verifies VRAM drained; the internal
+    # token is added by call_json, CSRF was validated by the web
+    # server before this is called.
+    return call_json(
+        config,
+        config["model_manager_url"].rstrip("/") + "/emergency-unload",
+        {}, timeout=300)

@@ -4,12 +4,14 @@ GET  /               index.html, the final minimal interface
 GET  /css/* /js/*    interface files, split by topic
 GET  /api/agents     agent list, from the agents service
 POST /api/chat       {agent, session, text, root, attachment} -> reply
-GET  /api/sessions   chat history list for an agent
+GET  /api/sessions   chat history list (?q= searches title+content)
 GET  /api/session    messages of one session
 GET  /api/memory     hardware memory scan, from the model manager
 GET  /api/status     engine states, from the model manager
 POST /api/engine/start|stop  {engine} -> model manager
+POST /api/engine/emergency-unload  {} -> unload everything
 POST /api/session/delete     {agent, session} -> agents service
+POST /api/session/rename     {agent, session, title} -> agents service
 
 Security:
 - Static: only index.html at the root, plus whitelisted extensions
@@ -19,6 +21,9 @@ Security:
   X-CSRF-Token (injected into index.html same-origin). A cross-site
   simple POST can set neither, so CSRF is blocked with 403.
 - Body cap 5MB, socket timeout on the connection.
+- Cache: css/js get a short max-age; index (CSRF injection) and
+  API responses are no-store. The access log carries method,
+  path without query string, and status code.
 
 The hardware monitor is a private function of this interface,
 with no process of its own.
@@ -32,8 +37,9 @@ from urllib.parse import parse_qs, unquote, urlparse
 
 from config import read_csrf_token
 from proxy import (agent_chat, agent_session, agent_session_delete,
-                   agent_sessions, agents_status, engine_start, engine_stop,
-                   model_memory, model_status)
+                   agent_session_rename,
+                   agent_sessions, agents_status, engine_emergency_unload,
+                   engine_start, engine_stop, model_memory, model_status)
 
 STATIC_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -83,7 +89,19 @@ def make_handler(config):
         timeout = 60
 
         def log_message(self, format, *args):
-            print(f"web {self.command} {self.path}", flush=True)
+            # Called by log_request with (requestline, status, size).
+            # Log method, path without the query string (search text
+            # stays out of the log), and the status code.
+            status = args[1] if len(args) > 1 else "-"
+            path = urlparse(self.path or "").path or "-"
+            print(f"web {self.command or '-'} {path} {status}",
+                  flush=True)
+
+        def log_error(self, format, *args):
+            # send_error also calls send_response, which logs the
+            # status line above; the raw requestline (with query)
+            # is not logged separately.
+            pass
 
         def send_json(self, obj, code=200):
             body = json.dumps(obj, ensure_ascii=False).encode()
@@ -112,11 +130,19 @@ def make_handler(config):
                                     quote=True)
                 body = body.replace(CSRF_PLACEHOLDER.encode(),
                                     token.encode())
+            ext = os.path.splitext(path)[1].lower()
             self.send_response(200)
-            self.send_header("Content-Type",
-                             STATIC_TYPES[os.path.splitext(path)[1].lower()])
+            self.send_header("Content-Type", STATIC_TYPES[ext])
             self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
+            # css/js are plain files: short cache saves re-reads on
+            # reload, short enough that a deploy shows up quickly.
+            # index carries the injected CSRF token: never cached.
+            # API JSON is no-store in send_json.
+            if ext in (".css", ".js"):
+                self.send_header("Cache-Control",
+                                 "private, max-age=60")
+            else:
+                self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(body)
 
@@ -130,10 +156,11 @@ def make_handler(config):
             path = parsed.path
             query = parse_qs(parsed.query)
             if path == "/api/sessions":
-                code, obj = agent_sessions(config, query.get("agent", ["adam"])[0])
+                code, obj = agent_sessions(config, query.get("agent", [""])[0],
+                                       query.get("q", [""])[0])
                 self.send_json(obj, code)
             elif path == "/api/session":
-                code, obj = agent_session(config, query.get("agent", ["adam"])[0],
+                code, obj = agent_session(config, query.get("agent", [""])[0],
                                           query.get("session", [""])[0])
                 self.send_json(obj, code)
             elif path == "/api/agents":
@@ -179,7 +206,10 @@ def make_handler(config):
             if not isinstance(request, dict):
                 self.send_json({"error": "bad json"}, 400)
                 return
-            if path == "/api/session/delete":
+            if path == "/api/session/rename":
+                code, obj = agent_session_rename(config, request)
+                self.send_json(obj, code)
+            elif path == "/api/session/delete":
                 code, obj = agent_session_delete(config, request)
                 self.send_json(obj, code)
             elif path == "/api/chat":
@@ -192,6 +222,9 @@ def make_handler(config):
                 self.send_json(obj, code)
             elif path == "/api/engine/stop":
                 code, obj = engine_stop(config, request)
+                self.send_json(obj, code)
+            elif path == "/api/engine/emergency-unload":
+                code, obj = engine_emergency_unload(config)
                 self.send_json(obj, code)
             else:
                 self.send_json({"error": "not found"}, 404)
