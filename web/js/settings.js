@@ -184,7 +184,7 @@ function renderAgents(list){
       '<div class="row-sub"></div></div></div>' +
       (a.id === AppState.agent ? '<span>✓</span>' : '');
     b.querySelector('.row-title').textContent = a.name;
-    b.querySelector('.row-sub').textContent = (a.tools || []).join(', ');
+    b.querySelector('.row-sub').textContent = a.root_capable ? 'כל הכלים · Root אפשרי' : 'כל הכלים';
     b.onclick = () => {
       if (a.id !== AppState.agent) {
         /* אג'נט חדש = שיחה חדשה: לא שולחים לו session של אג'נט אחר */
@@ -195,6 +195,7 @@ function renderAgents(list){
       }
       AppState.agent = a.id;
       AppState.agentName = a.name;
+      resetModelContext('agent');
       showToast('האג׳נט הפעיל: ' + a.name);
       renderAgents(list);
       loadHistory();
@@ -205,4 +206,26 @@ function renderAgents(list){
 async function checkConnection(){
   await refreshSettings();
   showToast('מצב חיבור: ' + document.getElementById('connStatus').textContent);
+}
+
+/* יצירת אג'נט חדש: אישיות נפרדת, תיקייה משלו בשרת */
+async function createAgent() {
+  const id = document.getElementById('newAgentId').value.trim();
+  const name = document.getElementById('newAgentName').value.trim();
+  const personality = document.getElementById('newAgentPersonality').value;
+  const rootCapable = document.getElementById('newAgentRoot').checked;
+  if (!id || !name) { showToast('צריך מזהה ושם לאג׳נט'); return; }
+  try {
+    const data = await apiPost('/api/agents/create',
+      {id, name, personality, root_capable: rootCapable});
+    if (data.created) {
+      showToast('האג׳נט נוצר: ' + name);
+      document.getElementById('newAgentId').value = '';
+      document.getElementById('newAgentName').value = '';
+      document.getElementById('newAgentPersonality').value = '';
+      await refreshSettings();
+    } else {
+      showToast('היצירה נכשלה: ' + (data.error || 'שגיאה'));
+    }
+  } catch (e) { showToast('היצירה נכשלה, החיבור לשרת נכשל'); }
 }

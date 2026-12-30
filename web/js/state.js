@@ -11,6 +11,7 @@ const AppState = {
   session: 'web-' + Date.now(),
   attachment: null,
   sending: false,
+  currentRequest: null,
   engines: {},
   engineBusy: false,
   selectedEngine: null,
