@@ -17,22 +17,37 @@
     {
       "id": "general",
       "name": "כללי",
-      "root_capable": true
+      "root_capable": true,
+      "tool_profile": "standard",
+      "read_scope": "sandbox"
     },
     {
       "id": "code",
       "name": "קוד",
-      "root_capable": true
+      "root_capable": true,
+      "tool_profile": "standard",
+      "read_scope": "sandbox"
     },
     {
       "id": "search",
       "name": "חיפוש",
-      "root_capable": false
+      "root_capable": false,
+      "tool_profile": "standard",
+      "read_scope": "sandbox"
     },
     {
       "id": "consult",
       "name": "התייעצות",
-      "root_capable": false
+      "root_capable": false,
+      "tool_profile": "standard",
+      "read_scope": "sandbox"
+    },
+    {
+      "id": "code-review",
+      "name": "Code Review",
+      "root_capable": false,
+      "tool_profile": "readonly",
+      "read_scope": "system"
     }
   ],
   "tools": {
@@ -72,7 +87,8 @@
   "web": {
     "hardware_monitor": true,
     "chat_proxy_timeout_seconds": 960,
-    "engine_start_timeout_seconds": 1800
+    "engine_start_timeout_seconds": 1800,
+    "emergency_unload_timeout_seconds": 900
   },
   "tailnet": {
     "enabled": true,
