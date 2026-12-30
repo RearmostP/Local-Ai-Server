@@ -24,6 +24,10 @@ import errors
 from workspace import agent_home, load_session, safe_session_id
 
 MAX_PROPOSAL_CHARS = 20000
+# Transcript cap for the summary prompt: well inside the prompt
+# budget, so one long conversation cannot crowd out the
+# instruction or overflow the brain's context on its own.
+MAX_TRANSCRIPT_CHARS = 120_000
 SUMMARY_INSTRUCTION = (
     "סכם את השיחה הבאה לזיכרון ארוך־טווח של האג'נט, בעברית, "
     "בקצרה ובנקודות: החלטות, עובדות והעדפות שכדאי לזכור "
@@ -51,7 +55,7 @@ def propose(config, registry, agent_id, session_id, ask_brain):
         f"{m['role']}: {m['content']}" for m in history)
     messages = [
         {"role": "system", "content": SUMMARY_INSTRUCTION},
-        {"role": "user", "content": transcript[:120000]},
+        {"role": "user", "content": transcript[:MAX_TRANSCRIPT_CHARS]},
     ]
     try:
         result = ask_brain(config, definition, messages, [],

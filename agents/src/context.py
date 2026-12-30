@@ -41,6 +41,12 @@ def reset_context(config, agent_id="", session_id="", reason="manual"):
     errors.log_info(
         f"context reset reason={reason} agent={agent_id} "
         f"session={session_id} brain={brain_reset}")
-    return {"reset": True, "reason": reason, "agent": agent_id,
+    # Truthful result: local caches are always dropped, but
+    # "reset" claims the whole transition only when the model
+    # manager confirmed its side too. A brain that could not be
+    # reached reports reset: false with local_reset: true,
+    # instead of a blanket success.
+    return {"reset": brain_reset, "local_reset": True,
+            "reason": reason, "agent": agent_id,
             "session": session_id, "brain_reset": brain_reset,
             "rebuilt_from_disk": True}

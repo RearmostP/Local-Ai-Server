@@ -61,6 +61,22 @@ TOOL_GUIDANCE = (
     "user's language."
 )
 
+READONLY_TOOL_GUIDANCE = (
+    "You are a readonly agent: your only tools are read_file and "
+    "list_dir, enforced by the tools service. You cannot write, "
+    "edit, execute or fetch from the web, even if asked; report "
+    "findings and proposed fixes instead. After tool results, "
+    "answer in the user's language."
+)
+
+# Forwarding a stop to the model manager is what actually halts
+# generation there; one dropped attempt must not leave the engine
+# running until its timeout. Short bounded retry: three attempts,
+# each capped, small backoff between them.
+CANCEL_FORWARD_ATTEMPTS = 3
+CANCEL_FORWARD_TIMEOUT_SECONDS = 2
+CANCEL_FORWARD_BACKOFF_SECONDS = (0.25, 0.5)
+
 FALLBACK_REPLY = ("לא הצלחתי להשלים תשובה בסבב הזה. "
                   "נסה שוב, או בקש ממני להמשיך מהנקודה הזאת.")
 STOPPED_REPLY = "[התשובה נעצרה]"
@@ -176,38 +192,75 @@ def ask_brain(config, definition, messages, tools, timeout=600,
     return data
 
 
+def _forward_cancel(config, request_id):
+    """Forward one stop to the model manager, with a short retry.
+
+    True only when the model manager confirmed the cancel. A
+    transient failure (connection reset, a 5xx while it restarts)
+    is retried a bounded number of times: giving up after one
+    attempt would leave the engine generating until its timeout
+    even though the local turn already stopped. No internal token
+    means nothing is sent at all (fail closed), and retrying
+    cannot fix that, so it returns False immediately.
+    """
+    headers = tokens.internal_headers(config)
+    if headers is None:
+        return False
+    url = config["model_manager_url"].rstrip("/") + "/chat/cancel"
+    last_error = None
+    for attempt in range(CANCEL_FORWARD_ATTEMPTS):
+        if attempt:
+            time.sleep(CANCEL_FORWARD_BACKOFF_SECONDS[
+                min(attempt - 1,
+                    len(CANCEL_FORWARD_BACKOFF_SECONDS) - 1)])
+        try:
+            status, data = cancellable_json_request(
+                "POST", url, payload={"request_id": request_id},
+                headers=headers,
+                timeout=CANCEL_FORWARD_TIMEOUT_SECONDS)
+            if status == 200 and data.get("cancelled"):
+                return True
+            last_error = RuntimeError(
+                f"brain cancel HTTP {status}: {data!r:.200}")
+        except Exception as error:
+            last_error = error
+    errors.log_private("brain cancel forward failed", last_error)
+    return False
+
+
 def cancel_chat(config, agent_id, session_id, request_id):
     """Stop one in-flight turn, here and at the brain.
 
     The local token closes this service's connection to the model
-    manager; forwarding the stop makes the model manager close
-    its connection to the engine, which is what actually halts
-    generation. Forwarding happens even when the turn has not
-    registered here yet: both registries keep a tombstone, so the
-    chat stops the moment it arrives at either service.
+    manager; forwarding the stop (with retry, see _forward_cancel)
+    makes the model manager close its connection to the engine,
+    which is what actually halts generation. Forwarding happens
+    even when the turn has not registered here yet: both
+    registries keep a tombstone, so the chat stops the moment it
+    arrives at either service.
+
+    An invalid session id does not block the stop: the request_id
+    is the identity of the turn, and refusing on a malformed
+    session would leave an active turn running. The session is
+    then simply left out of the ownership metadata (the agent
+    still must match), and the reply says session_valid: false.
     """
     if not valid_request_id(request_id):
         return {"error": "invalid request_id", "http_status": 400}
+    session_valid = True
     try:
         session_id = safe_session_id(session_id)
-    except ValueError as error:
-        return {"error": str(error), "http_status": 400}
-    active, recorded = _cancellations.cancel(
-        request_id, {"agent": agent_id, "session": session_id})
-    brain_recorded = False
-    headers = tokens.internal_headers(config)
-    if headers is not None:
-        try:
-            status, data = cancellable_json_request(
-                "POST",
-                config["model_manager_url"].rstrip("/") + "/chat/cancel",
-                payload={"request_id": request_id}, headers=headers,
-                timeout=5)
-            brain_recorded = status == 200 and bool(data.get("cancelled"))
-        except Exception as error:
-            errors.log_private("brain cancel forward failed", error)
+    except ValueError:
+        session_valid = False
+        session_id = ""
+    metadata = {"agent": agent_id}
+    if session_valid:
+        metadata["session"] = session_id
+    active, recorded = _cancellations.cancel(request_id, metadata)
+    brain_recorded = _forward_cancel(config, request_id)
     return {"cancelled": recorded, "active": active,
             "brain_cancelled": brain_recorded,
+            "session_valid": session_valid,
             "request_id": request_id}
 
 def chat(config, registry, agent_id, session_id, text, root=False,
@@ -226,7 +279,8 @@ def chat(config, registry, agent_id, session_id, text, root=False,
     except ValueError as error:
         return {"error": str(error), "http_status": 400}
     # Root enforcement, all three gates: the agent must be
-    # root_capable in config, root must be requested (switch) or
+    # root_capable (agent.json wins over the config seed, see
+    # registry.py), root must be requested (switch) or
     # the agent is always-root, and a validated root token must
     # be present. Every failure is refused loudly with 403, never
     # silently downgraded: an always-root agent without a valid
@@ -412,19 +466,55 @@ def _chat_turn(config, definition, agent_id, session_id, text, root,
     tools, tools_error = tools_client.definitions(
         config, definition.get("tools", []), timeout=definitions_timeout,
         token=token)
+    if definition.get("tool_profile") not in ("standard", "readonly"):
+        # Unknown profile fails closed (registry offered no tools,
+        # tools service would refuse calls); tell the brain why
+        # instead of letting it believe tools merely vanished.
+        tools, tools_error = [], "agent has an unknown tool profile"
     sandbox = conversation_dir(workspace, session_id)
-    sandbox_note = (
-        "This conversation is a closed sandbox. Its folder is "
-        f"{sandbox} (write into its files/ folder, read attached "
-        "files from attachments/ by their full path; relative "
-        "tool paths land in files/, the sandbox root itself is "
-        "not writable). "
-        f"Your own agent workspace is {workspace}/workspace. "
-        "Other conversations are not visible to you; long-term "
-        "memory reaches you only as approved memory.md above.")
+    if definition.get("tool_profile") == "readonly" and \
+            definition.get("read_scope") == "system":
+        # Supported broad-review mode: the tools service lets
+        # this agent read/list the whole system tree (sensitive
+        # paths excluded) and refuses every write tool. Say so,
+        # with the root path, instead of the closed-sandbox note
+        # that would make the brain believe it cannot review.
+        system_root = config.get("_root_dir", "")
+        sandbox_note = (
+            "You are readonly with system read scope. read_file "
+            "and list_dir may read anywhere under the system "
+            f"root {system_root} (use absolute paths, or paths "
+            "relative to that root), except secrets/token files, "
+            "logs, runtime data, and agents' conversations and "
+            "memory, which the tools service excludes. "
+            f"This conversation's folder is {sandbox} and your "
+            f"own agent workspace is {workspace}/workspace. "
+            "Long-term memory reaches you only as approved "
+            "memory.md above.")
+    elif definition.get("tool_profile") == "readonly":
+        sandbox_note = (
+            "This conversation is a closed sandbox. Its folder is "
+            f"{sandbox} (read attached files from attachments/ by "
+            "their full path; relative tool paths land in files/). "
+            f"Your own agent workspace is {workspace}/workspace. "
+            "Other conversations are not visible to you; long-term "
+            "memory reaches you only as approved memory.md above.")
+    else:
+        sandbox_note = (
+            "This conversation is a closed sandbox. Its folder is "
+            f"{sandbox} (write into its files/ folder, read attached "
+            "files from attachments/ by their full path; relative "
+            "tool paths land in files/, the sandbox root itself is "
+            "not writable). "
+            f"Your own agent workspace is {workspace}/workspace. "
+            "Other conversations are not visible to you; long-term "
+            "memory reaches you only as approved memory.md above.")
     messages = [{"role": "system", "content": sandbox_note}] + messages
     if tools:
-        guidance = {"role": "system", "content": TOOL_GUIDANCE}
+        guidance = {"role": "system", "content":
+                    READONLY_TOOL_GUIDANCE
+                    if definition.get("tool_profile") == "readonly"
+                    else TOOL_GUIDANCE}
         messages = [guidance] + messages
     elif tools_error:
         # Never let the brain believe it has tools it does not.
