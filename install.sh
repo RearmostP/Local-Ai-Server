@@ -27,8 +27,12 @@
 #      TAILSCALE_AUTH_KEY in the environment is the
 #      non-interactive alternative. The key is never printed.
 #   6. Writes config/system.json and config/engines.json if
-#      missing, with ports and paths for this install. Engine
-#      commands point at engines/; brains/models are manual.
+#      missing, with ports and paths for this install. On a
+#      re-run, an explicit --port-base updates the ports in the
+#      existing system.json (and explicit engine dirs/commands
+#      update engines.json); without it, existing ports stay.
+#      Secrets, tokens, agents, memory and data are preserved.
+#      Engine commands point at engines/; brains/models manual.
 #   7. Writes systemd units (system units as root, user units
 #      otherwise), enables them so services return after reboot,
 #      and starts them.
@@ -57,6 +61,9 @@ else
   SYSTEMD_MODE="user"
 fi
 PORT_BASE=18110
+PORT_BASE_SET=0
+BASALT_DIR_SET=0
+OLLAMA_DIR_SET=0
 DRY_RUN=0
 UNINSTALL=0
 PURGE=0
@@ -73,6 +80,10 @@ BASALT_START_CMD="${BASALT_START_CMD:-}"
 BASALT_STOP_CMD="${BASALT_STOP_CMD:-}"
 OLLAMA_START_CMD="${OLLAMA_START_CMD:-}"
 OLLAMA_STOP_CMD="${OLLAMA_STOP_CMD:-}"
+BASALT_START_CMD_SET=0; [ -n "$BASALT_START_CMD" ] && BASALT_START_CMD_SET=1
+BASALT_STOP_CMD_SET=0; [ -n "$BASALT_STOP_CMD" ] && BASALT_STOP_CMD_SET=1
+OLLAMA_START_CMD_SET=0; [ -n "$OLLAMA_START_CMD" ] && OLLAMA_START_CMD_SET=1
+OLLAMA_STOP_CMD_SET=0; [ -n "$OLLAMA_STOP_CMD" ] && OLLAMA_STOP_CMD_SET=1
 
 usage() {
   sed -n '2,42p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
@@ -82,7 +93,9 @@ Options:
   --prefix DIR        Install directory
   --user NAME         Dedicated user (root runs only)
   --port-base N       First port; services use N, N+1, N+2, N+3
-                      (model-manager, agents, web, tools)
+                      (model-manager, agents, web, tools).
+                      Explicit: updates ports in existing config.
+                      Omitted on re-run: existing ports are kept.
   --systemd MODE      system | user | none
   --start-now         Without systemd: start services in background
   --no-start          Install and enable, but do not start
@@ -104,14 +117,14 @@ while [ $# -gt 0 ]; do
   case "$1" in
     --prefix) PREFIX="$2"; PREFIX_SET=1; shift 2 ;;
     --user) RUN_USER="$2"; shift 2 ;;
-    --port-base) PORT_BASE="$2"; shift 2 ;;
+    --port-base) PORT_BASE="$2"; PORT_BASE_SET=1; shift 2 ;;
     --systemd) SYSTEMD_MODE="$2"; shift 2 ;;
     --start-now) START_NOW=1; shift ;;
     --no-start) NO_START=1; shift ;;
     --no-engines) NO_ENGINES=1; shift ;;
     --skip-tailscale-key) SKIP_TAILSCALE_KEY=1; shift ;;
-    --basalt-dir) BASALT_DIR="$2"; shift 2 ;;
-    --ollama-dir) OLLAMA_DIR="$2"; shift 2 ;;
+    --basalt-dir) BASALT_DIR="$2"; BASALT_DIR_SET=1; shift 2 ;;
+    --ollama-dir) OLLAMA_DIR="$2"; OLLAMA_DIR_SET=1; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
     --uninstall) UNINSTALL=1; shift ;;
     --purge) PURGE=1; shift ;;
@@ -142,6 +155,50 @@ fi
 PREFIX="$(mkdir -p "$(dirname "$PREFIX")" 2>/dev/null; cd "$(dirname "$PREFIX")" && pwd)/$(basename "$PREFIX")"
 [ -n "$BASALT_DIR" ] || BASALT_DIR="$PREFIX/models/basalt"
 [ -n "$OLLAMA_DIR" ] || OLLAMA_DIR="$PREFIX/models/ollama"
+case "$PORT_BASE" in ''|*[!0-9]*)
+  echo "--port-base must be a number" >&2; exit 2 ;;
+esac
+if [ "$PORT_BASE" -lt 1024 ] || [ "$PORT_BASE" -gt 65532 ]; then
+  echo "--port-base must be between 1024 and 65532" >&2; exit 2
+fi
+# Re-run without explicit choices keeps the existing install's
+# ports and engine weight dirs as the effective values, so port
+# checks and the printed URLs describe what will actually run.
+# Explicit --port-base/--basalt-dir/--ollama-dir win and are
+# written back into the existing config by write_configs.
+if [ -f "$PREFIX/config/system.json" ] || [ -f "$PREFIX/config/engines.json" ]; then
+  _resolved="$(PREFIX="$PREFIX" PORT_BASE_SET="$PORT_BASE_SET" \
+    BASALT_DIR_SET="$BASALT_DIR_SET" OLLAMA_DIR_SET="$OLLAMA_DIR_SET" \
+    python3 - <<'PYEOF'
+import json, os, shlex
+prefix = os.environ["PREFIX"]
+def load(name):
+    try:
+        with open(os.path.join(prefix, "config", name), encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+system = load("system.json")
+engines = load("engines.json").get("engines", {})
+out = {}
+if os.environ["PORT_BASE_SET"] != "1":
+    port = (system.get("ports") or {}).get("model-manager")
+    if isinstance(port, int) and 1024 <= port <= 65532:
+        out["PORT_BASE"] = str(port)
+for env_name, engine in (("BASALT_DIR", "basalt"), ("OLLAMA_DIR", "ollama")):
+    if os.environ[env_name + "_SET"] != "1":
+        weights = (engines.get(engine) or {}).get("weights_dir")
+        if isinstance(weights, str) and weights:
+            if not os.path.isabs(weights):
+                weights = os.path.join(prefix, weights)
+            out[env_name] = weights
+for key, value in out.items():
+    print(f"{key}={shlex.quote(value)}")
+PYEOF
+)"
+  [ -n "$_resolved" ] && eval "$_resolved"
+  unset _resolved
+fi
 
 say() { printf '%s\n' "$*"; }
 run() {
@@ -169,8 +226,10 @@ PY
 }
 
 check_ports() {
-  # A port already held by our own running unit is fine on re-run.
-  # Any other listener is a real conflict and stops the install.
+  # Bind first: a free port is free even if our own service is
+  # still running on the old ports (explicit --port-base move).
+  # An occupied port held by our own unit/pid file is fine on
+  # re-run (it gets restarted); any other listener conflicts.
   local i port svc
   for i in 0 1 2 3; do
     port=$((PORT_BASE + i))
@@ -178,15 +237,7 @@ check_ports() {
       0) svc=model-manager ;; 1) svc=agents ;;
       2) svc=web ;; 3) svc=tools ;;
     esac
-    if [ "$SYSTEMD_MODE" != none ] && systemctl_cmd is-active --quiet "$(unit_name "$svc")" 2>/dev/null; then
-      say "port $port: $(unit_name "$svc") already running, ok"
-      continue
-    fi
-    if [ -f "$PREFIX/logs/$svc/service.pid" ] && kill -0 "$(cat "$PREFIX/logs/$svc/service.pid")" 2>/dev/null; then
-      say "port $port: $svc already running from this prefix, ok"
-      continue
-    fi
-    if ! python3 - "$port" <<'PY'
+    if python3 - "$port" <<'PYEOF'
 import socket, sys
 s = socket.socket()
 s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -196,13 +247,22 @@ except OSError:
     raise SystemExit(1)
 finally:
     s.close()
-PY
+PYEOF
     then
-      echo "port $port is already in use by something else" >&2
-      echo "pick another --port-base or stop that process first" >&2
-      exit 1
+      say "port $port free"
+      continue
     fi
-    say "port $port free"
+    if [ "$SYSTEMD_MODE" != none ] && systemctl_cmd is-active --quiet "$(unit_name "$svc")" 2>/dev/null; then
+      say "port $port: $(unit_name "$svc") already running, ok"
+      continue
+    fi
+    if [ -f "$PREFIX/logs/$svc/service.pid" ] && kill -0 "$(cat "$PREFIX/logs/$svc/service.pid")" 2>/dev/null; then
+      say "port $port: $svc already running from this prefix, ok"
+      continue
+    fi
+    echo "port $port is already in use by something else" >&2
+    echo "pick another --port-base or stop that process first" >&2
+    exit 1
   done
 }
 
@@ -290,7 +350,7 @@ create_directories() {
   done
   # Seed agents come from config/system.json "agents" -- the
   # single source of the seed list. An existing install's config
-  # wins (write_configs preserves it exactly); a new install
+  # wins (write_configs merges into it, preserving agents);
   # reads the repo template that write_configs will copy in.
   # Each seed is a separate personality with its own folder:
   # personality.md copied from agents/templates/<id>.md when the
@@ -325,6 +385,20 @@ agents_home = paths.get("agents_home") or os.path.join(
 if not os.path.isabs(agents_home):
     agents_home = os.path.join(prefix, agents_home)
 
+# Agents David deleted from the interface stay deleted on
+# reinstall: the tombstone in agents_home hides seed agents.
+deleted = set()
+tombstone = os.path.join(agents_home, ".deleted-agents.json")
+try:
+    with open(tombstone, encoding="utf-8") as f:
+        data = json.load(f)
+    if isinstance(data, dict):
+        data = data.get("deleted", [])
+    if isinstance(data, list):
+        deleted = {str(item) for item in data}
+except (OSError, ValueError):
+    deleted = set()
+
 seen = set()
 for definition in seeds:
     if not isinstance(definition, dict):
@@ -336,6 +410,9 @@ for definition in seeds:
     if agent_id in seen:
         sys.exit(f"seed agents: duplicate agent id {agent_id}")
     seen.add(agent_id)
+    if agent_id in deleted:
+        print(f"seed agent {agent_id}: deleted by user, skipping")
+        continue
     name = definition.get("name") or agent_id
     root_capable = definition.get("root_capable", False)
     tool_profile = definition.get("tool_profile", "standard")
@@ -520,11 +597,25 @@ PYEOF
 }
 
 write_configs() {
-  # Central three files. system.json and engines.json are written
-  # from the repo templates with this install's ports and paths;
-  # existing files are kept exactly as they are (idempotent).
+  # Central three files. Missing system.json/engines.json are
+  # written from the repo templates with this install's ports
+  # and paths. Existing files are merged, never replaced:
+  #   - explicit --port-base updates system.json "ports"
+  #     (without it, existing ports are kept exactly);
+  #   - explicit --basalt-dir/--ollama-dir update weights_dir;
+  #   - explicit BASALT_*/OLLAMA_*_CMD env vars update the
+  #     matching start_cmd/stop_cmd (generated engine commands
+  #     only fill fields that are still empty);
+  #   - everything else (agents, tools, limits, notes, custom
+  #     keys) and secrets.json/data/memory stay untouched.
+  # Writes are atomic and happen only when something changed,
+  # so a plain re-run leaves both files byte-identical.
   if [ "$DRY_RUN" -eq 1 ]; then
-    say "DRY-RUN: write missing config/system.json and config/engines.json"
+    if [ "$PORT_BASE_SET" -eq 1 ]; then
+      say "DRY-RUN: write missing config, update existing ports to $PORT_BASE-$((PORT_BASE + 3)) and explicit engine paths/commands"
+    else
+      say "DRY-RUN: write missing config/system.json and config/engines.json, keep existing ports"
+    fi
     return
   fi
   # Engine commands point at downloaded binaries. Basalt model file
@@ -535,56 +626,108 @@ write_configs() {
     [ -n "$OLLAMA_START_CMD" ] || OLLAMA_START_CMD="OLLAMA_HOST=127.0.0.1:11434 OLLAMA_MODELS=$OLLAMA_DIR $PREFIX/engines/ollama/bin/ollama serve"
     [ -n "$OLLAMA_STOP_CMD" ] || OLLAMA_STOP_CMD="pkill -f 'ollama serve' || true"
   fi
-  PREFIX="$PREFIX" PORT_BASE="$PORT_BASE" \
+  PREFIX="$PREFIX" PORT_BASE="$PORT_BASE" PORT_BASE_SET="$PORT_BASE_SET" \
   BASALT_DIR="$BASALT_DIR" OLLAMA_DIR="$OLLAMA_DIR" \
+  BASALT_DIR_SET="$BASALT_DIR_SET" OLLAMA_DIR_SET="$OLLAMA_DIR_SET" \
   BASALT_START_CMD="$BASALT_START_CMD" BASALT_STOP_CMD="$BASALT_STOP_CMD" \
   OLLAMA_START_CMD="$OLLAMA_START_CMD" OLLAMA_STOP_CMD="$OLLAMA_STOP_CMD" \
+  BASALT_START_CMD_SET="$BASALT_START_CMD_SET" \
+  BASALT_STOP_CMD_SET="$BASALT_STOP_CMD_SET" \
+  OLLAMA_START_CMD_SET="$OLLAMA_START_CMD_SET" \
+  OLLAMA_STOP_CMD_SET="$OLLAMA_STOP_CMD_SET" \
+  NO_ENGINES="$NO_ENGINES" \
   SOURCE_DIR="$SCRIPT_DIR" python3 - <<'PYEOF'
-import json, os
+import copy, json, os, stat, tempfile
 
 prefix = os.environ["PREFIX"]
 base = int(os.environ["PORT_BASE"])
+config_dir = os.path.join(prefix, "config")
+
+def flag(name):
+    return os.environ.get(name) == "1"
 
 def load_template(name):
     with open(os.path.join(os.environ["SOURCE_DIR"], "config", name),
               encoding="utf-8") as f:
         return json.load(f)
 
-def save(name, doc):
-    path = os.path.join(prefix, "config", name)
-    if os.path.exists(path):
+def load_existing(name):
+    path = os.path.join(config_dir, name)
+    if not os.path.isfile(path):
+        return None
+    with open(path, encoding="utf-8") as f:
+        return json.load(f)
+
+def save(name, doc, existed):
+    """Atomic write, preserving the existing file mode."""
+    path = os.path.join(config_dir, name)
+    mode = 0o644
+    if existed:
+        mode = stat.S_IMODE(os.stat(path).st_mode)
+    fd, tmp = tempfile.mkstemp(dir=config_dir, prefix=".config-")
+    try:
+        os.fchmod(fd, mode)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(doc, f, ensure_ascii=False, indent=2)
+            f.write(chr(10))
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+def merge(name, build):
+    """build(existing_or_template, is_new) mutates and returns doc."""
+    existing = load_existing(name)
+    is_new = existing is None
+    doc = load_template(name) if is_new else existing
+    before = copy.deepcopy(doc)
+    build(doc, is_new)
+    if is_new:
+        save(name, doc, existed=False)
+        print(f"wrote config/{name}")
+    elif doc != before:
+        save(name, doc, existed=True)
+        print(f"updated config/{name} (existing settings preserved)")
+    else:
         print(f"config/{name} exists, keeping it")
-        return
-    with open(path, "w", encoding="utf-8") as f:
-        json.dump(doc, f, ensure_ascii=False, indent=2)
-        f.write(chr(10))
-    print(f"wrote config/{name}")
 
-system = load_template("system.json")
-system["ports"] = {"model-manager": base, "agents": base + 1,
-                   "web": base + 2, "tools": base + 3}
-# Paths stay relative to the prefix (system root). Seed agents
-# come from this same template's "agents" list (the single
-# source create_directories already read): per-agent
-# root_capable, tool_profile (standard/readonly) and read_scope
-# (sandbox/system, readonly only). Root is a per-chat switch,
-# not an agent. No agent names a model: the brain is
-# interchangeable.
-save("system.json", system)
+def build_system(system, is_new):
+    # Paths stay relative to the prefix (system root). Seed agents
+    # come from the template/existing "agents" list (the single
+    # source create_directories already read). Root is a per-chat
+    # switch, not an agent. No agent names a model: the brain is
+    # interchangeable. Only the ports move, and only when the
+    # caller explicitly asked with --port-base (or on first write).
+    if is_new or flag("PORT_BASE_SET"):
+        system["ports"] = {"model-manager": base, "agents": base + 1,
+                           "web": base + 2, "tools": base + 3}
 
-engines = load_template("engines.json")
-basalt = engines["engines"].setdefault("basalt", {})
-basalt["weights_dir"] = os.environ["BASALT_DIR"]
-basalt["start_cmd"] = os.environ["BASALT_START_CMD"]
-basalt["stop_cmd"] = os.environ["BASALT_STOP_CMD"]
-ollama = engines["engines"].setdefault("ollama", {})
-ollama["weights_dir"] = os.environ["OLLAMA_DIR"]
-ollama["start_cmd"] = os.environ["OLLAMA_START_CMD"]
-ollama["stop_cmd"] = os.environ["OLLAMA_STOP_CMD"]
-save("engines.json", engines)
+merge("system.json", build_system)
+
+def build_engines(doc, is_new):
+    engines = doc.setdefault("engines", {})
+    generated = not flag("NO_ENGINES")
+    for engine, dir_env, dir_set in (
+            ("basalt", "BASALT_DIR", "BASALT_DIR_SET"),
+            ("ollama", "OLLAMA_DIR", "OLLAMA_DIR_SET")):
+        entry = engines.setdefault(engine, {})
+        if is_new or flag(dir_set):
+            entry["weights_dir"] = os.environ[dir_env]
+        for field, cmd_env in (("start_cmd", engine.upper() + "_START_CMD"),
+                               ("stop_cmd", engine.upper() + "_STOP_CMD")):
+            if is_new or flag(cmd_env + "_SET"):
+                entry[field] = os.environ[cmd_env]
+            elif generated and not entry.get(field):
+                # Downloaded engines: fill a still-empty command,
+                # never overwrite a command the user configured.
+                entry[field] = os.environ[cmd_env]
+
+merge("engines.json", build_engines)
 PYEOF
 }
-
 
 download_engines() {
   # Binaries only, into engines/. Brains/models are manual (David).
@@ -693,11 +836,38 @@ write_units() {
 
 start_background() {
   # Test mode without systemd: same services, pid files in logs/.
-  local svc
+  # A re-run restarts them (like systemctl restart above) so new
+  # code and an explicitly changed --port-base actually take
+  # effect instead of the old processes keeping the old ports.
+  local svc pidfile pid cmdline cwd i
   for svc in model-manager tools agents web; do
-    if [ -f "$PREFIX/logs/$svc/service.pid" ] && kill -0 "$(cat "$PREFIX/logs/$svc/service.pid")" 2>/dev/null; then
-      say "$svc already running, pid $(cat "$PREFIX/logs/$svc/service.pid")"
-      continue
+    pidfile="$PREFIX/logs/$svc/service.pid"
+    if [ -f "$pidfile" ]; then
+      pid="$(cat "$pidfile" 2>/dev/null || true)"
+      cmdline=""
+      [ -n "$pid" ] && [ -r "/proc/$pid/cmdline" ] && \
+        cmdline="$(tr '\0' ' ' < "/proc/$pid/cmdline")"
+      # Background services run as "python3 manager.py <config>"
+      # from their service dir, so identity is cwd + config path,
+      # not a full manager.py path in argv.
+      cwd=""
+      [ -n "$pid" ] && cwd="$(readlink "/proc/$pid/cwd" 2>/dev/null || true)"
+      if [ "$cwd" = "$PREFIX/services/$svc" ]; then
+        case "$cmdline" in
+          *"$PREFIX/config"*)
+          say "stopping $svc pid $pid for restart"
+          if [ "$DRY_RUN" -eq 0 ]; then
+            kill "$pid" 2>/dev/null || true
+            for i in 1 2 3 4 5 6 7 8 9 10; do
+              kill -0 "$pid" 2>/dev/null || break
+              sleep 0.5
+            done
+            kill -9 "$pid" 2>/dev/null || true
+          fi
+          ;;
+        esac
+      fi
+      run rm -f "$pidfile"
     fi
     say "starting $svc in background"
     if [ "$DRY_RUN" -eq 0 ]; then
@@ -705,7 +875,7 @@ start_background() {
       (cd "$PREFIX/services/$svc" && AI_SYSTEM_CONFIG_DIR="$PREFIX/config" \
         exec nohup python3 manager.py "$PREFIX/config" \
         >> "$PREFIX/logs/$svc/service.log" 2>&1 < /dev/null) &
-      echo $! > "$PREFIX/logs/$svc/service.pid"
+      echo $! > "$pidfile"
     fi
   done
 }
