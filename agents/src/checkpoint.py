@@ -21,6 +21,7 @@ import uuid
 from datetime import datetime, timezone
 
 import errors
+from workspace import workspace_of
 
 SNAPSHOT_FILES = ["SOUL.md", "USER.md", os.path.join("memory", "MEMORY.md")]
 MAX_SNAPSHOT_CHARS = 1_000_000
@@ -51,14 +52,12 @@ def _snapshot_file(memory_dir, relative_path):
 
 
 def _checkpoint_one(registry, definition):
-    memory_dir = definition.get("memory_dir")
-    if not memory_dir:
-        if not registry.agents_dir:
-            errors.log_private(
-                "checkpoint skipped",
-                f"agent {definition.get('id')}: no memory_dir/agents_dir")
-            return "failed"
-        memory_dir = os.path.join(registry.agents_dir, definition["id"])
+    try:
+        memory_dir = workspace_of(
+            {"agents_dir": registry.agents_dir}, definition)
+    except ValueError as error:
+        errors.log_private("checkpoint skipped", error)
+        return "failed"
 
     os.makedirs(memory_dir, exist_ok=True)
     checkpoint = {

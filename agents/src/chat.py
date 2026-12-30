@@ -41,7 +41,7 @@ import tokens
 import tools_client
 from prompt import budget_from, build_prompt, enforce_budget, truncate_middle
 from workspace import (append_session, ensure_workspace, load_session,
-                       safe_session_id)
+                       safe_session_id, workspace_of)
 
 TOOL_GUIDANCE = (
     "You have tools. Use them when the task needs files, commands or "
@@ -90,12 +90,6 @@ class _SessionLock:
             if self.entry[1] <= 0:
                 _session_locks.pop(self.key, None)
         return False
-
-
-def workspace_of(config, definition):
-    if definition.get("memory_dir"):
-        return definition["memory_dir"]
-    return os.path.join(config["agents_dir"], definition["id"])
 
 
 def _config_int(config, key, default, minimum):
@@ -166,14 +160,20 @@ def chat(config, registry, agent_id, session_id, text, root=False,
     # Root enforcement, all three gates: the agent must be
     # root_capable in config, root must be requested (switch) or
     # the agent is always-root, and a validated root token must
-    # be present. Asking for root on an agent that is not capable
-    # is refused loudly, not silently downgraded.
-    if root and not definition.get("root_capable"):
+    # be present. Every failure is refused loudly with 403, never
+    # silently downgraded: an always-root agent without a valid
+    # token does not quietly run unprivileged (its tools would
+    # fail mid-turn), and neither does a root switch flipped
+    # without one. root_token reaches here only after the server
+    # validated the X-Root-Token header.
+    wants_root = bool(root or definition.get("root"))
+    if wants_root and not definition.get("root_capable"):
         return {"error": f"agent {agent_id} is not root_capable",
                 "http_status": 403}
-    root = bool(definition.get("root_capable")
-                and (root or definition.get("root"))
-                and root_token)
+    if wants_root and not root_token:
+        return {"error": "root requires a valid X-Root-Token",
+                "http_status": 403}
+    root = wants_root
 
     try:
         workspace = ensure_workspace(workspace_of(config, definition))
@@ -231,7 +231,8 @@ def _chat_turn(config, definition, agent_id, session_id, text, root,
     # and the agent can read the file with tools later.
     try:
         saved = attachments_lib.save_attachment(
-            config, workspace, attachment, agent_id=agent_id)
+            config, workspace, attachment, agent_id=agent_id,
+            session_id=session_id)
     except ValueError as error:
         return {"error": str(error), "http_status": 400}
     state["saved"] = saved

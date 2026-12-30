@@ -2,20 +2,26 @@
 
 GET  /status         who exists, root marked
 GET  /agents         same list, for callers that ask by that name
-GET  /sessions       session list for an agent
+GET  /sessions       session list for an agent (?q= searches title+content)
 GET  /session        one session's visible messages
 POST /chat           chat through an agent, with attachment support
 POST /session/delete delete one session
+POST /session/rename {agent, session, title} rename (empty title clears)
 POST /checkpoint     save every agent's memory now
 
 Authentication (token contract, see tokens.py): every endpoint
 requires X-Internal-Token; the web proxy sends it for browser
 traffic and the model manager sends it for /checkpoint. POST also
 requires an application/json body, so a simple cross-site form
-POST cannot reach here. "root": true in a chat body is honored
-only together with a valid X-Root-Token header; that token, and
-only then, is forwarded to the tools service. Missing token files
-fail closed: everything is 401.
+POST cannot reach here. "root": true in a chat body, and an
+always-root agent, both require a valid X-Root-Token header:
+without one the chat is refused with 403, never silently run
+without root. A validated token is forwarded to the tools
+service. Missing token files fail closed: everything is 401.
+
+Requests that name no agent use config["default_agent"] (from
+config/system.json, resolved by central_config); no agent id is
+hardcoded here.
 
 Bodies are capped at 5MB, which fits a 2MB attachment in base64
 plus text, and sockets time out instead of hanging a thread.
@@ -36,7 +42,8 @@ import tokens
 from chat import chat
 from checkpoint import checkpoint_all
 from registry import Registry
-from sessions import delete_session, list_sessions, read_session
+from sessions import (delete_session, list_sessions, read_session,
+                      rename_session)
 
 MAX_BODY_BYTES = 5 * 1024 * 1024
 SOCKET_TIMEOUT = 30  # seconds to receive a request / send a reply
@@ -54,6 +61,8 @@ def normalize_path(raw_path):
 
 
 def make_handler(config, registry):
+    default_agent = config.get("default_agent")
+
     class Handler(BaseHTTPRequestHandler):
         timeout = SOCKET_TIMEOUT
 
@@ -102,10 +111,15 @@ def make_handler(config, registry):
             query = parse_qs(urlparse(self.path).query)
             if path == "/sessions":
                 self.send_result(list_sessions(
-                    config, registry, query.get("agent", ["adam"])[0]))
+                    config, registry,
+                    (query.get("agent") or [default_agent])[0]
+                    or default_agent,
+                    query.get("q", [""])[0]))
             elif path == "/session":
                 self.send_result(read_session(
-                    config, registry, query.get("agent", ["adam"])[0],
+                    config, registry,
+                    (query.get("agent") or [default_agent])[0]
+                    or default_agent,
                     query.get("session", [""])[0]))
             elif path in ("/status", "/agents"):
                 self.send_json({"agents": registry.list_agents()})
@@ -147,10 +161,16 @@ def make_handler(config, registry):
                 return
 
             path = normalize_path(self.path)
-            if path == "/session/delete":
+            if path == "/session/rename":
+                self.send_result(rename_session(
+                    config, registry,
+                    request.get("agent") or default_agent,
+                    request.get("session", ""),
+                    request.get("title", "")))
+            elif path == "/session/delete":
                 self.send_result(delete_session(
                     config, registry,
-                    request.get("agent", "adam"),
+                    request.get("agent") or default_agent,
                     request.get("session", "")))
             elif path == "/checkpoint":
                 results = checkpoint_all(registry)
@@ -160,18 +180,22 @@ def make_handler(config, registry):
             elif path == "/chat":
                 # Root only with a valid root token; the token is
                 # forwarded to tools, never taken from the body.
+                # The request and the validated token pass to
+                # chat() separately, so it can refuse loudly (403)
+                # when root was asked for — by the switch or by an
+                # always-root agent — without a valid token,
+                # instead of this layer silently dropping root.
                 provided_root = self.headers.get("X-Root-Token")
-                root_authorized = bool(request.get("root", False)) and \
-                    tokens.valid_token(provided_root,
-                                       tokens.root_token(config))
+                token_valid = tokens.valid_token(
+                    provided_root, tokens.root_token(config))
                 result = chat(
                     config, registry,
-                    request.get("agent", "adam"),
+                    request.get("agent") or default_agent,
                     request.get("session", "default"),
                     request.get("text", ""),
-                    root=root_authorized,
+                    root=bool(request.get("root", False)),
                     attachment=request.get("attachment"),
-                    root_token=provided_root if root_authorized else None)
+                    root_token=provided_root if token_valid else None)
                 self.send_result(result)
             else:
                 self.send_json({"error": "not found"}, 404)

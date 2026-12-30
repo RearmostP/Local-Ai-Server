@@ -112,32 +112,40 @@ def build_prompt(workspace, session_messages, budget_chars=None):
             parts.append({"layer": name, "weight": weight, "text": text})
 
     session = [dict(m) for m in session_messages]
+    # Per-message sizes computed once (tool_calls JSON included);
+    # the total is then maintained incrementally. Re-dumping every
+    # message after each drop made this O(n^2) on long sessions.
+    sizes = [_message_chars(m) for m in session]
+    total = sum(len(p["text"]) + 2 for p in parts) + sum(sizes)
     dropped = 0
 
-    def total_chars():
-        system = sum(len(p["text"]) + 2 for p in parts)
-        return system + sum(_message_chars(m) for m in session)
-
     # Drop oldest session messages first; always keep the newest.
-    while len(session) > 1 and total_chars() > budget:
-        session.pop(0)
+    # An offset instead of pop(0), which shifts the whole list.
+    while len(session) - dropped > 1 and total > budget:
+        total -= sizes[dropped]
         dropped += 1
+    if dropped:
+        session = session[dropped:]
+        sizes = sizes[dropped:]
 
     # A single huge recent message: truncate it, keep head and tail.
-    if session and total_chars() > budget:
-        overflow = total_chars() - budget
+    if session and total > budget:
         last = session[-1]
         if isinstance(last.get("content"), str):
-            limit = max(0, len(last["content"]) - overflow)
+            limit = max(0, len(last["content"]) - (total - budget))
             last["content"] = truncate_middle(last["content"], limit)
+            new_size = _message_chars(last)
+            total += new_size - sizes[-1]
+            sizes[-1] = new_size
 
     # System layers alone still overflow: shrink lowest weight first.
     for part in sorted(parts, key=lambda p: p["weight"]):
-        if total_chars() <= budget:
+        if total <= budget:
             break
-        overflow = total_chars() - budget
-        limit = max(0, len(part["text"]) - overflow)
-        part["text"] = truncate_middle(part["text"], limit)
+        limit = max(0, len(part["text"]) - (total - budget))
+        shrunk = truncate_middle(part["text"], limit)
+        total -= len(part["text"]) - len(shrunk)
+        part["text"] = shrunk
     parts = [p for p in parts if p["text"]]
 
     system = "\n\n".join(part["text"] for part in parts)
@@ -165,9 +173,20 @@ def enforce_budget(messages, budget_chars, extra_chars=0):
     budget = max(int(budget_chars), 1000)
     messages = [dict(m) for m in messages]
     truncated = 0
+    # Sizes cached per message and the total kept incrementally:
+    # overflow() is O(1) instead of re-dumping every tool_calls
+    # payload on every shrink step of every phase.
+    sizes = [_message_chars(m) for m in messages]
+    total = extra_chars + sum(sizes)
 
     def overflow():
-        return messages_chars(messages, extra_chars) - budget
+        return total - budget
+
+    def recount(index):
+        nonlocal total
+        new_size = _message_chars(messages[index])
+        total += new_size - sizes[index]
+        sizes[index] = new_size
 
     def shrink(index, floor=200):
         """Truncate one message's text content toward the budget."""
@@ -179,6 +198,7 @@ def enforce_budget(messages, budget_chars, extra_chars=0):
         if limit >= len(content):
             return False
         messages[index]["content"] = truncate_middle(content, limit)
+        recount(index)
         truncated += 1
         return True
 
@@ -205,7 +225,7 @@ def enforce_budget(messages, budget_chars, extra_chars=0):
         # Tool-call arguments already executed can be replaced by a
         # marker; the call/result pairing stays intact.
         nonlocal truncated
-        for message in messages:
+        for index, message in enumerate(messages):
             if overflow() <= 0:
                 return
             calls = message.get("tool_calls") or []
@@ -227,6 +247,7 @@ def enforce_budget(messages, budget_chars, extra_chars=0):
                 new_calls.append(call)
             if changed:
                 message["tool_calls"] = new_calls
+                recount(index)
 
     for phase_no, phase in enumerate(phases):
         for index in phase:

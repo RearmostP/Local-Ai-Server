@@ -2,7 +2,7 @@
 
 An agent is a managed entity: an id, a personality file, the tools
 it may use, its memory directory, and which model sits behind it.
-Definitions live in config.json, not in code.
+Definitions live in config/system.json, not in code.
 
 Root has two separate meanings, kept apart on purpose:
   root          an always-root agent (separate, marked, never the

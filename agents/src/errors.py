@@ -1,4 +1,4 @@
-"""Error reporting without leaking internals.
+"""Error reporting without leaking internals, and service logging.
 
 Exception text routinely embeds internal URLs, ports and absolute
 file paths. That detail belongs in the private server log, never in
@@ -20,6 +20,15 @@ _WINDOWS_PATH = re.compile(r"[A-Za-z]:\\(?:[\w.\- ]+\\)*[\w.\- ]*")
 def log_private(context, error):
     """Full detail to the server log only (stderr, captured to file)."""
     print(f"{context}: {error!r}", file=sys.stderr, flush=True)
+
+
+def log_info(message):
+    """Routine service events, same stream/format as log_private.
+
+    One logging path for the whole service: no bare print() to
+    stdout from individual modules.
+    """
+    print(message, file=sys.stderr, flush=True)
 
 
 def sanitize(text, limit=300):
