@@ -10,14 +10,18 @@ files, truncated like the interface already truncates.
 Limits are enforced here on the server, not only in the interface:
 at most 2MB decoded (the interface limit), base64 and field types
 validated, and invalid input raises ValueError, which the server
-turns into HTTP 400. Files land in a per-agent subdirectory of
-attachments_dir, so agents do not share one flat folder; older
-files saved in the flat folder stay readable by their full path,
-which is what the session history records. On every save, files
-older than attachment_retention_days (default 30) are deleted and
-each agent folder is capped at attachment_max_files (default 200),
-oldest first; the message to the brain quotes those configured
-values, not hard-coded ones.
+turns into HTTP 400. Files land inside the conversation sandbox,
+in its default attachments folder:
+  <conversations_dir>/<agent>/<session>/attachments/
+conversations_dir sits inside the tools allowed_dirs, so the
+agent can read its own attachment without root, and deleting the
+conversation deletes its attachments with it. Older files saved
+in the old global folder stay readable by their full path, which
+is what the session history records. On every save, files in
+that conversation older than attachment_retention_days (default
+30) are deleted and the folder is capped at
+attachment_max_files (default 200), oldest first; the message
+to the brain quotes those configured values, not hard-coded ones.
 """
 import base64
 import binascii
@@ -55,17 +59,39 @@ def _format_number(value):
     return str(int(value)) if float(value).is_integer() else str(value)
 
 
-def attachments_dir(config, workspace, agent_id=None):
-    """Configured base dir, or a default next to the agent workspace.
+def _safe_part(value, fallback):
+    safe = "".join(c for c in str(value or "")
+                   if c.isalnum() or c in "-_")
+    return safe or fallback
 
-    With an agent id, that agent's own subdirectory of the base.
+
+def conversation_dir(config, workspace, agent_id=None, session_id=None):
+    """The conversation sandbox folder for one chat.
+
+    <conversations_dir>/<agent>/<session>/ — inside the tools
+    allowed_dirs, so attachments there are readable without root.
     """
-    base = config.get("attachments_dir") or os.path.join(workspace, "attachments")
-    if agent_id:
-        safe = "".join(c for c in str(agent_id) if c.isalnum() or c in "-_")
-        if safe:
-            return os.path.join(base, safe)
-    return base
+    base = config.get("conversations_dir") or os.path.join(
+        os.path.dirname(os.path.abspath(workspace)),
+        "workspace", "conversations")
+    return os.path.join(base, _safe_part(agent_id, "agent"),
+                        _safe_part(session_id, "default"))
+
+
+def attachments_dir(config, workspace, agent_id=None, session_id=None):
+    """Default attachments folder inside the conversation sandbox.
+
+    Legacy configs with an explicit attachments_dir and no
+    conversations_dir keep the old per-agent folder.
+    """
+    if config.get("attachments_dir") and not config.get("conversations_dir"):
+        base = config["attachments_dir"]
+        if agent_id:
+            return os.path.join(base, _safe_part(agent_id, "agent"))
+        return base
+    return os.path.join(
+        conversation_dir(config, workspace, agent_id, session_id),
+        "attachments")
 
 
 def safe_name(name):
@@ -161,7 +187,8 @@ def _cleanup(directory, config, cap_count):
                 pass
 
 
-def save_attachment(config, workspace, attachment, agent_id=None):
+def save_attachment(config, workspace, attachment, agent_id=None,
+                    session_id=None):
     """Save the attachment to disk. Returns {"path", ...} or None.
 
     Raises ValueError on invalid or oversized input. Never
@@ -175,14 +202,10 @@ def save_attachment(config, workspace, attachment, agent_id=None):
         return None
     data = _decode(attachment)
 
-    base = attachments_dir(config, workspace)
-    directory = attachments_dir(config, workspace, agent_id)
+    directory = attachments_dir(config, workspace, agent_id, session_id)
     os.makedirs(directory, exist_ok=True)
-    # Per-agent folder: age + count cap. Legacy flat folder: age
-    # only, so pre-separation files eventually expire too.
+    # This conversation only: age + count cap.
     _cleanup(directory, config, cap_count=True)
-    if os.path.realpath(directory) != os.path.realpath(base):
-        _cleanup(base, config, cap_count=False)
 
     stamp = time.strftime("%Y%m%d-%H%M%S")
     stem, ext = os.path.splitext(safe_name(attachment.get("name")))
@@ -222,7 +245,7 @@ def describe(config, attachment, saved):
             f"שמור בנתיב: {path}. העותק זמני: נמחק אחרי "
             f"{_format_number(retention_days(config))} יום או מעל "
             f"{max_files(config)} "
-            f"קבצים לאג'נט, אז נתיב ישן בהיסטוריה עלול לא "
+            f"קבצים בשיחה, אז נתיב ישן בהיסטוריה עלול לא "
             f"להיות קיים יותר.]")
 
     content_text = attachment.get("content_text")

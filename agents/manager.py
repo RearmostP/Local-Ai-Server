@@ -2,7 +2,8 @@
 """Agents service entry point.
 
 Code lives in src/, one topic per file:
-  src/config.py      load config.json
+  src/central_config.py shim to shared/central_config.py (one copy)
+  src/config.py      names this service, loads the central config
   src/registry.py    agent definitions: personality, tools, memory
   src/checkpoint.py  snapshot agent memory before an aggressive unload
   src/errors.py      generic client errors, detail to private log
@@ -10,7 +11,7 @@ Code lives in src/, one topic per file:
   src/chat.py        chat through an agent, tool loop, session lock
   src/prompt.py      prompt hierarchy with a character budget
   src/workspace.py   agent workspace, session files, safe session ids
-  src/sessions.py    list / read / delete sessions
+  src/sessions.py    list / search / rename / read / delete sessions
   src/attachments.py attachment save, limits, cleanup
   src/tools_client.py talk to the tools service
   src/server.py      HTTP interface

@@ -5,14 +5,59 @@
 ## מבנה
 
 - `control/` — מנהל ראשי, מעביר חבילות בלבד בין תהליכים, עם זהות לכל תהליך ולכל בקשה.
-- `model-manager/` — מנהל מודלים אחד: מנועי הרצה (Basalt, Ollama, ComfyUI) ומודלים, הדלקה, כיבוי, פינוי VRAM.
+- `model-manager/` — מנהל מודלים אחד: מנועי הרצה (Basalt, Ollama; ComfyUI נמחק, ייבנה על דיסק חדש, ראה IMAGE-MODELS.md) ומודלים, הדלקה, כיבוי, פינוי VRAM.
 - `agents/` — ניהול אג'נטים: יצירה, אישיות, כלים, זיכרון, שיחות. מדברים עם מודל שפה רק דרך אג'נט.
 - `tools/` — ארגז כלים: חיפוש אינטרנט, פתיחת אתרים, חילוץ קבצים. נגיש לכל מודל דרך האג'נט.
+- `shared/` — קוד משותף אחד: `central_config.py` שכל שירות טוען דרך shim דק ב-`src/central_config.py`. אין עותקים.
 - `web/` — ממשק אתר. מוניטור מצב החומרה הוא פונקציה פרטית של הממשק, בלי תהליך משלו. אין אפליקציות אנדרואיד כרגע.
 
 ## עקרונות
 
-- כל נתיב לא קבוע (משקלי מודלים, זיכרון אג'נטים, הגדרות כלים) חי בקובץ `config.json` של השירות שלו. אין נתיבים קשיחים בקוד.
+- הגדרות מרכזיות בשלושה קבצים ב-`config/`: `system.json` (פורטים, נתיבים, אג'נטים, כלים), `engines.json` (Basalt/Ollama: כתובת, פקודות, מודלים), `secrets.json` (טוקנים, 600, לא בגיטהב). אין נתיבים קשיחים בקוד.
+- קבצים מצורפים חיים בתוך ארגז החול של השיחה: `workspace/conversations/<agent>/<session>/attachments/`. לוגים לפי בעלים: `logs/model-manager|agents|tools|web|engines/`.
 - למערכת יהיה משתמש ייעודי משלה. כרגע הכול ב-`/srv/ai`, במבנה הנכון משתמש נפרד.
-- אג'נט רוט נפרד ומסומן, עם גישה לממש הכול על המחשב. לא ברירת מחדל.
+- Root הוא מתג בשיחה, לא אג'נט נפרד. מאחורי הקלעים טוקן, לא משתמש root.
 - שרת פרטי: לא שומרים עליו מתפקד בכל מחיר במהלך בנייה.
+
+## התקנה
+
+על הדיסק החדש, מתוך הריפו:
+
+```bash
+sudo ./install.sh
+```
+
+הסקריפט יוצר משתמש ייעודי `private-ai`, מתקין תחת הבית שלו,
+כותב יחידות systemd לשירותים ומפעיל אותן, כך שהם חוזרים לבד
+אחרי אתחול. הרצה חוזרת בטוחה: קונפיג, טוקנים ונתונים נשמרים.
+`./install.sh --dry-run` מראה מה יקרה בלי לשנות כלום,
+`--uninstall` מסיר יחידות ושומר נתונים.
+
+במהלך ההתקנה יש שלב שמבקש מפתח Tailscale auth key, בקלט מוסתר
+(לא מוצג על המסך ולא נדפס ללוג). Enter מדלג, `--skip-tailscale-key`
+מדלג בלי לשאול, ובהתקנה לא־אינטראקטיבית מעבירים את המפתח במשתנה
+סביבה: `TAILSCALE_AUTH_KEY=tskey-auth-... sudo -E ./install.sh`.
+המפתח נשמר ב-`config/secrets.json` תחת `tailscale_auth_key`
+בהרשאות 600. אם כבר יש מפתח שמור, הרצה חוזרת לא שואלת שוב.
+
+מבנה תחת `~/ai-system/` של המשתמש הייעודי:
+
+```
+~/ai-system/
+  services/    model-manager, agents, tools, web, shared/ (קוד בלבד)
+  workspace/   agents/adam (SOUL, USER, memory, sessions),
+               conversations/<agent>/<session>/attachments/
+  data/        checkpoints/
+  logs/        לפי בעלים: model-manager agents tools web engines
+  config/      system.json, engines.json, secrets.json (600)
+  engines/     basalt/, ollama/ (בינאריים מורדים)
+  models/      basalt/, ollama/ (משקלים, לא בגיטהב)
+```
+
+הסקריפט מוריד מנועים לתיקיית `engines/` (Basalt v0.11.0 מקובעת,
+Ollama רשמי; `--no-engines` לדלג) וממלא פקודות ב-`engines.json`.
+מוחות/מודלים ידני בלבד: לשים משקלים ב-`models/`, Basalt מצפה
+ל-`models/basalt/model.basalt`. Tailscale לא מותקן מערכתית: שירות tailnet מקומי דרך RoleForge
+(`pip install roleforge-core` ב-venv, import roleforge), tsnet עם
+HTTPS MagicDNS לממשק. ה-auth key נמסר בשלב ההתקנה שלמעלה;
+נשאר ידני פעם אחת רק הפעלת HTTPS certificates ב-Tailscale admin.

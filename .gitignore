@@ -1,3 +1,8 @@
 __pycache__/
 *.pyc
 *.pyo
+config/secrets.json
+logs/
+workspace/
+data/
+models/
