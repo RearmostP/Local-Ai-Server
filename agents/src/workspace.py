@@ -1,75 +1,125 @@
-"""Agent workspace: one directory per agent, Markdown state.
+"""Agent hierarchy on disk, one closed tree per agent.
 
-  <workspace>/
-    SOUL.md            personality
-    USER.md            user profile
-    memory/MEMORY.md   long-term memory
-    sessions/          one file per chat session
+  agents/<id>/
+    agent.json        id, name, root_capable (permissions)
+    personality.md    who this agent is, its role instructions
+    memory.md         long-term memory, approved by David only
+    conversations/<session>/
+      chat.jsonl      this conversation only
+      meta.json       custom title, when renamed
+      attachments/    files David attached in this conversation
+      files/          files the agent wrote in this conversation
+    workspace/        this agent's own work area, across its chats
 
-Durable state is plain Markdown the owner can read and take
-anywhere, no database and no subscription.
+A conversation is a closed sandbox: its history, attachments and
+written files live in its folder, deleting the conversation
+deletes the whole folder, and nothing crosses into another
+conversation except memory.md entries David approved. The brain
+is interchangeable and never named here; the agent rebuilds its
+prompt from these files on every turn, so there is no model-side
+memory to carry over between conversations, agents or engines.
 
-Session ids are validated here, at the path-building layer, with
-the same safe rule sessions.py uses: letters, digits, "-" and "_"
-only. Anything else ("/", "..", spaces, empty) is rejected, never
-silently rewritten, so a chat can never write outside sessions/.
+Session and agent ids are validated at the path-building layer:
+letters, digits, "-" and "_" only. Anything else is rejected,
+never silently rewritten, so a chat can never write outside its
+own folder.
 """
 import json
 import os
 
 
-def workspace_of(config, definition):
-    """The agent's workspace dir: its memory_dir, else agents_dir/<id>.
+def safe_id(value, kind="session"):
+    """Return the id if it is safe as a folder name, else raise."""
+    value = str(value)
+    safe = "".join(c for c in value if c.isalnum() or c in "-_")
+    if not safe or safe != value:
+        raise ValueError(f"invalid {kind} id: {value!r}")
+    return safe
 
-    Raises ValueError when neither is configured, instead of
-    building a path out of None and failing somewhere stranger.
-    """
-    if definition.get("memory_dir"):
+
+def safe_session_id(session_id):
+    return safe_id(session_id, "session")
+
+
+def agent_home(config, definition):
+    """The agent's own folder: home_dir, else agents_dir/<id>."""
+    if definition.get("home_dir"):
+        return definition["home_dir"]
+    if definition.get("memory_dir"):  # legacy config name
         return definition["memory_dir"]
     agents_dir = (config or {}).get("agents_dir")
     if not agents_dir:
         raise ValueError(
-            f"agent {definition.get('id')}: no memory_dir/agents_dir")
-    return os.path.join(agents_dir, definition["id"])
+            f"agent {definition.get('id')}: no home_dir/agents_dir")
+    return os.path.join(agents_dir, safe_id(definition["id"], "agent"))
 
 
-def safe_session_id(session_id):
-    """Return the id if it is safe as a file name, else raise."""
-    value = str(session_id)
-    safe = "".join(c for c in value if c.isalnum() or c in "-_")
-    if not safe or safe != value:
-        raise ValueError(f"invalid session id: {session_id!r}")
-    return safe
+# Old name kept for callers that still say workspace.
+def workspace_of(config, definition):
+    return agent_home(config, definition)
 
 
-def _session_path(workspace, session_id):
+def conversation_dir(home, session_id):
+    """Closed sandbox folder of one conversation, inside the agent."""
     safe = safe_session_id(session_id)
-    folder = os.path.realpath(os.path.join(workspace, "sessions"))
-    path = os.path.realpath(os.path.join(folder, safe + ".jsonl"))
-    if os.path.dirname(path) != folder:
+    base = os.path.realpath(os.path.join(home, "conversations"))
+    path = os.path.realpath(os.path.join(base, safe))
+    if os.path.dirname(path) != base:
         raise ValueError(f"invalid session id: {session_id!r}")
     return path
 
 
-def ensure_workspace(workspace):
-    os.makedirs(os.path.join(workspace, "memory"), exist_ok=True)
-    os.makedirs(os.path.join(workspace, "sessions"), exist_ok=True)
-    for relative in ("SOUL.md", "USER.md", os.path.join("memory", "MEMORY.md")):
-        path = os.path.join(workspace, relative)
+def chat_path(home, session_id):
+    return os.path.join(conversation_dir(home, session_id), "chat.jsonl")
+
+
+def ensure_agent(home, definition=None):
+    """Create the hierarchy for one agent; never overwrite content."""
+    os.makedirs(os.path.join(home, "conversations"), exist_ok=True)
+    os.makedirs(os.path.join(home, "workspace"), exist_ok=True)
+    definition = definition or {}
+    seeds = {
+        "personality.md": definition.get("personality") or "",
+        "memory.md": "# זיכרון מאושר\n\n",
+    }
+    for name, seed in seeds.items():
+        path = os.path.join(home, name)
         if not os.path.exists(path):
             with open(path, "w", encoding="utf-8") as f:
-                f.write("")
-    return workspace
+                f.write(seed)
+    meta_path = os.path.join(home, "agent.json")
+    if definition.get("id") and not os.path.exists(meta_path):
+        meta = {
+            "id": definition["id"],
+            "name": definition.get("name", definition["id"]),
+            "root_capable": bool(definition.get("root_capable")),
+        }
+        with open(meta_path, "w", encoding="utf-8") as f:
+            json.dump(meta, f, ensure_ascii=False, indent=2)
+            f.write("\n")
+    return home
 
 
-def load_session(workspace, session_id):
-    """Read a session, skipping corrupt lines instead of dying.
+def ensure_conversation(home, session_id):
+    folder = conversation_dir(home, session_id)
+    os.makedirs(os.path.join(folder, "attachments"), exist_ok=True)
+    os.makedirs(os.path.join(folder, "files"), exist_ok=True)
+    return folder
 
-    A torn last line (crash mid-append) or a hand-edited file must
-    not kill the whole chat: bad JSON, non-object lines and lines
-    without a role are skipped, non-string content is coerced.
+
+# Old name kept: ensuring an agent used to be ensure_workspace.
+def ensure_workspace(home, definition=None):
+    return ensure_agent(home, definition)
+
+
+def load_session(home, session_id):
+    """Read one conversation, skipping corrupt lines.
+
+    A torn last line or a hand-edited file must not kill the
+    chat: bad JSON, non-object lines and lines without a role
+    are skipped, non-string content is coerced.
     """
-    path = _session_path(workspace, session_id)
+    path = chat_path(home, session_id)
     messages = []
     try:
         with open(path, encoding="utf-8") as f:
@@ -94,16 +144,8 @@ def load_session(workspace, session_id):
     return messages
 
 
-def append_session(workspace, session_id, message):
-    path = _session_path(workspace, session_id)
-    line = json.dumps(message, ensure_ascii=False) + "\n"
-    try:
-        with open(path, "a", encoding="utf-8") as f:
-            f.write(line)
-    except FileNotFoundError:
-        # First append into a fresh workspace (or sessions/ was
-        # removed): create the layout once and retry, instead of
-        # ensure_workspace's makedirs/exists on every append.
-        ensure_workspace(workspace)
-        with open(path, "a", encoding="utf-8") as f:
-            f.write(line)
+def append_session(home, session_id, message):
+    ensure_conversation(home, session_id)
+    path = chat_path(home, session_id)
+    with open(path, "a", encoding="utf-8") as f:
+        f.write(json.dumps(message, ensure_ascii=False) + "\n")

@@ -1,10 +1,11 @@
 """Chat history: list, search, rename, read and delete sessions.
 
-Sessions are jsonl files in the agent workspace, one per chat.
-Title is the first user message, trimmed, unless the user renamed
-the chat: then the title lives in a sibling <id>.meta.json file
-and wins. Only user and assistant messages are returned to the
-interface, tool traffic stays inside.
+A session is a closed sandbox folder,
+agents/<id>/conversations/<session>/, holding chat.jsonl,
+meta.json (custom title), attachments/ and files/. Deleting a
+session deletes the whole folder. Title is the first user
+message, trimmed, unless David renamed the chat. Only user and
+assistant messages are returned to the interface.
 
 Listing must stay cheap no matter how many chats exist, because
 the interface polls it: a plain list reads no session content at
@@ -24,8 +25,8 @@ import tempfile
 import threading
 
 import errors
-import attachments as attachments_lib
-from workspace import load_session, safe_session_id, workspace_of
+from workspace import (agent_home, conversation_dir, load_session,
+                       safe_session_id)
 
 
 def _safe_id(value):
@@ -48,7 +49,11 @@ _title_index_lock = threading.Lock()
 
 
 def _meta_path(folder, session_id):
-    return os.path.join(folder, session_id + ".meta.json")
+    return os.path.join(folder, session_id, "meta.json")
+
+
+def _chat_path(folder, session_id):
+    return os.path.join(folder, session_id, "chat.jsonl")
 
 
 def _stat_key(path):
@@ -138,13 +143,18 @@ def _title_for(folder, session_id, session_key, meta_key):
     if cached and cached[0] == session_key and cached[1] == meta_key:
         return cached[2], cached[3]
     custom = _custom_title(folder, session_id) if meta_key else ""
-    title = custom or _first_user_title(
-        os.path.join(folder, session_id + ".jsonl"))
+    title = custom or _first_user_title(_chat_path(folder, session_id))
     renamed = bool(custom)
     with _title_index_lock:
         _title_index.setdefault(folder, {})[session_id] = (
             session_key, meta_key, title, renamed)
     return title, renamed
+
+
+def clear_title_index():
+    """Drop every cached title (context reset on transition)."""
+    with _title_index_lock:
+        _title_index.clear()
 
 
 def _index_forget(folder, session_id):
@@ -166,7 +176,7 @@ def list_sessions(config, registry, agent_id, query=""):
                 "http_status": 404}
     needle = clean_title(query)[:MAX_SEARCH_CHARS].casefold()
     folder = os.path.realpath(
-        os.path.join(workspace_of(config, definition), "sessions"))
+        os.path.join(agent_home(config, definition), "conversations"))
     sessions = []
     present = set()
     try:
@@ -174,15 +184,16 @@ def list_sessions(config, registry, agent_id, query=""):
     except OSError:
         entries = []
     for entry in entries:
-        if not entry.name.endswith(".jsonl"):
+        if not entry.is_dir():
             continue
-        session_id = entry.name[:-6]
+        session_id = entry.name
         if not _safe_id(session_id):
             continue
+        chat_file = _chat_path(folder, session_id)
         try:
-            stat = entry.stat()
+            stat = os.stat(chat_file)
         except OSError:
-            continue  # vanished between scandir and stat
+            continue  # sandbox without a chat yet, or vanished
         present.add(session_id)
         session_key = (stat.st_mtime_ns, stat.st_size)
         meta_key = _stat_key(_meta_path(folder, session_id))
@@ -191,7 +202,7 @@ def list_sessions(config, registry, agent_id, query=""):
         if not title:
             continue
         if needle and needle not in title.casefold() and \
-                not _content_matches(entry.path, needle):
+                not _content_matches(chat_file, needle):
             continue
         sessions.append({"id": session_id, "title": title,
                          "renamed": renamed, "mtime": stat.st_mtime})
@@ -205,11 +216,10 @@ def list_sessions(config, registry, agent_id, query=""):
 
 
 def rename_session(config, registry, agent_id, session_id, title):
-    """Store a custom title in <id>.meta.json; empty clears it.
+    """Store a custom title in meta.json; empty clears it.
 
-    The session file itself is untouched, so renaming never risks
-    the chat content. Write is atomic (temp file + rename) inside
-    the sessions folder, agent scoped like delete.
+    The chat file itself is untouched. Write is atomic (temp
+    file + rename) inside the conversation sandbox.
     """
     definition = registry.get(agent_id)
     if not definition:
@@ -220,13 +230,11 @@ def rename_session(config, registry, agent_id, session_id, title):
         return {"error": "invalid session id", "http_status": 400}
     if not isinstance(title, str):
         return {"error": "title must be text", "http_status": 400}
-    folder = os.path.realpath(
-        os.path.join(workspace_of(config, definition), "sessions"))
-    session_path = os.path.realpath(os.path.join(folder, safe + ".jsonl"))
-    meta_path = os.path.realpath(_meta_path(folder, safe))
-    if os.path.dirname(session_path) != folder or \
-            os.path.dirname(meta_path) != folder:
-        return {"error": "invalid session path", "http_status": 400}
+    home = agent_home(config, definition)
+    folder = os.path.realpath(os.path.join(home, "conversations"))
+    sandbox = conversation_dir(home, safe)
+    session_path = os.path.join(sandbox, "chat.jsonl")
+    meta_path = os.path.join(sandbox, "meta.json")
     if not os.path.isfile(session_path):
         return {"error": "session not found", "http_status": 404}
     cleaned = clean_title(title)
@@ -237,7 +245,7 @@ def rename_session(config, registry, agent_id, session_id, title):
             except FileNotFoundError:
                 pass
         else:
-            fd, tmp = tempfile.mkstemp(dir=folder, suffix=".tmp")
+            fd, tmp = tempfile.mkstemp(dir=sandbox, suffix=".tmp")
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as f:
                     json.dump({"title": cleaned}, f, ensure_ascii=False)
@@ -261,7 +269,7 @@ def rename_session(config, registry, agent_id, session_id, title):
 
 
 def delete_session(config, registry, agent_id, session_id):
-    """Delete one session file from disk. Agent scoped, sessions dir only."""
+    """Delete the whole conversation sandbox folder. Agent scoped."""
     definition = registry.get(agent_id)
     if not definition:
         return {"error": f"unknown agent: {agent_id}",
@@ -269,48 +277,22 @@ def delete_session(config, registry, agent_id, session_id):
     safe = _safe_id(session_id)
     if not safe or safe != str(session_id):
         return {"error": "invalid session id", "http_status": 400}
-    workspace = workspace_of(config, definition)
-    folder = os.path.realpath(os.path.join(workspace, "sessions"))
-    path = os.path.realpath(os.path.join(folder, safe + ".jsonl"))
-    if os.path.dirname(path) != folder:
-        return {"error": "invalid session path", "http_status": 400}
-    session_existed = True
+    home = agent_home(config, definition)
+    sandbox = conversation_dir(home, safe)
+    if not os.path.isdir(sandbox):
+        return {"error": "session not found", "deleted": False,
+                "http_status": 404}
     try:
-        os.remove(_meta_path(folder, safe))
-    except OSError:
-        pass
-    try:
-        os.remove(path)
-    except FileNotFoundError:
-        # No session file (brain never answered), but attachments
-        # may still sit in the conversation sandbox: clean those.
-        session_existed = False
+        shutil.rmtree(sandbox)
     except OSError as error:
-        # Real error (with path) to the private log only.
         errors.log_private(f"delete session {agent_id}/{safe} failed", error)
         return {"error": "delete failed", "deleted": False,
                 "http_status": 500}
+    folder = os.path.realpath(os.path.join(home, "conversations"))
     _index_forget(folder, safe)
-    # Attachments live in the conversation sandbox; they go with it.
-    attachments_deleted = False
-    try:
-        conv_folder = attachments_lib.conversation_dir(
-            config, workspace, agent_id, safe)
-        base = os.path.realpath(config.get("conversations_dir") or
-                                os.path.dirname(os.path.dirname(conv_folder)))
-        real = os.path.realpath(conv_folder)
-        if real.startswith(base + os.sep) and os.path.isdir(real):
-            shutil.rmtree(real)
-            attachments_deleted = True
-    except OSError as error:
-        errors.log_private(
-            f"delete attachments {agent_id}/{safe} failed", error)
-    if not session_existed and not attachments_deleted:
-        return {"error": "session not found", "deleted": False,
-                "http_status": 404}
     errors.log_info(f"deleted session {agent_id}/{safe}")
     return {"deleted": True, "session": safe,
-            "attachments_deleted": attachments_deleted}
+            "attachments_deleted": True, "sandbox_deleted": True}
 
 
 def read_session(config, registry, agent_id, session_id):
@@ -324,7 +306,7 @@ def read_session(config, registry, agent_id, session_id):
     # it reach load_session, where it would raise as a 500.
     if not safe or safe != str(session_id):
         return {"error": "invalid session id", "http_status": 400}
-    messages = load_session(workspace_of(config, definition), safe)
+    messages = load_session(agent_home(config, definition), safe)
     visible = [
         {"role": m["role"], "content": str(m.get("content", ""))}
         for m in messages if m.get("role") in ("user", "assistant")

@@ -5,9 +5,14 @@ GET  /agents         same list, for callers that ask by that name
 GET  /sessions       session list for an agent (?q= searches title+content)
 GET  /session        one session's visible messages
 POST /chat           chat through an agent, with attachment support
+POST /chat/stop      {agent, session, request_id} stop that turn
 POST /session/delete delete one session
 POST /session/rename {agent, session, title} rename (empty title clears)
 POST /checkpoint     save every agent's memory now
+POST /agents/create  {id, name, personality, root_capable} new agent
+POST /memory/propose {agent, session} brain summary, writes nothing
+POST /memory/approve {agent, session, proposal} append to memory.md
+POST /context/reset  {agent, session, reason} clear model memory
 
 Authentication (token contract, see tokens.py): every endpoint
 requires X-Internal-Token; the web proxy sends it for browser
@@ -39,7 +44,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import errors
 import tokens
-from chat import chat
+from chat import ask_brain, cancel_chat, chat
+from context import reset_context
+import memory as memory_lib
 from checkpoint import checkpoint_all
 from registry import Registry
 from sessions import (delete_session, list_sessions, read_session,
@@ -172,11 +179,46 @@ def make_handler(config, registry):
                     config, registry,
                     request.get("agent") or default_agent,
                     request.get("session", "")))
+            elif path == "/agents/create":
+                definition, error = registry.create(
+                    request.get("id", ""), request.get("name", ""),
+                    request.get("personality", ""),
+                    request.get("root_capable", False))
+                if error:
+                    self.send_json({"error": error[0]}, error[1])
+                else:
+                    self.send_json({"created": True, "agent": {
+                        "id": definition["id"],
+                        "name": definition.get("name"),
+                        "root_capable": definition["root_capable"],
+                        "tools": definition["tools"]}}, 201)
+            elif path == "/memory/propose":
+                self.send_result(memory_lib.propose(
+                    config, registry,
+                    request.get("agent") or default_agent,
+                    request.get("session", ""), ask_brain))
+            elif path == "/memory/approve":
+                self.send_result(memory_lib.approve(
+                    config, registry,
+                    request.get("agent") or default_agent,
+                    request.get("session", ""),
+                    request.get("proposal", "")))
+            elif path == "/context/reset":
+                self.send_result(reset_context(
+                    config, request.get("agent") or default_agent,
+                    request.get("session", ""),
+                    request.get("reason", "manual")))
             elif path == "/checkpoint":
                 results = checkpoint_all(registry)
                 code = 200 if all(v == "saved" for v in results.values()) \
                     else 500
                 self.send_json({"checkpoint": results}, code)
+            elif path == "/chat/stop":
+                self.send_result(cancel_chat(
+                    config,
+                    request.get("agent") or default_agent,
+                    request.get("session", ""),
+                    request.get("request_id", "")))
             elif path == "/chat":
                 # Root only with a valid root token; the token is
                 # forwarded to tools, never taken from the body.
@@ -195,7 +237,8 @@ def make_handler(config, registry):
                     request.get("text", ""),
                     root=bool(request.get("root", False)),
                     attachment=request.get("attachment"),
-                    root_token=provided_root if token_valid else None)
+                    root_token=provided_root if token_valid else None,
+                    request_id=request.get("request_id"))
                 self.send_result(result)
             else:
                 self.send_json({"error": "not found"}, 404)

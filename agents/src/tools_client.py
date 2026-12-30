@@ -25,10 +25,10 @@ import copy
 import json
 import threading
 import time
-import urllib.request
 
 import errors
 import tokens
+from cancellation import CancelledError, cancellable_json_request
 
 DEFAULT_CALL_TIMEOUT = 120
 DEFINITIONS_TTL_SECONDS = 60
@@ -37,17 +37,17 @@ _definitions_cache = {}  # (tools_url, allowed tuple) -> (expires, tools)
 _definitions_lock = threading.Lock()
 
 
-def _call_json(url, headers, payload=None, timeout=DEFAULT_CALL_TIMEOUT):
-    headers = dict(headers)
-    if payload is None:
-        request = urllib.request.Request(url, headers=headers)
-    else:
-        headers["Content-Type"] = "application/json"
-        request = urllib.request.Request(
-            url, data=json.dumps(payload, ensure_ascii=False).encode(),
-            headers=headers)
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        return json.loads(response.read() or b"{}")
+def _call_json(url, headers, payload=None, timeout=DEFAULT_CALL_TIMEOUT,
+               token=None):
+    # Cancellable: a user stop closes this socket instead of
+    # waiting out the tool timeout. The tool itself may still
+    # finish server-side; its result is simply never read.
+    status, data = cancellable_json_request(
+        "GET" if payload is None else "POST", url, payload=payload,
+        headers=headers, timeout=timeout, token=token)
+    if status != 200:
+        raise RuntimeError(f"tools service HTTP {status}")
+    return data
 
 
 def _tool_name(tool):
@@ -66,7 +66,7 @@ def _tool_name(tool):
     return name if isinstance(name, str) else None
 
 
-def definitions(config, allowed_names, timeout=10):
+def definitions(config, allowed_names, timeout=10, token=None):
     """(tool definitions, error). Error is None on success.
 
     A silent [] made the brain claim it used tools it never had,
@@ -87,7 +87,7 @@ def definitions(config, allowed_names, timeout=10):
             return copy.deepcopy(cached[1]), None
     try:
         result = _call_json(tools_url + "/tools",
-                            headers, timeout=timeout)
+                            headers, timeout=timeout, token=token)
         if not isinstance(result, dict):
             raise ValueError(f"not an object: {result!r:.200}")
         tools = result.get("tools", [])
@@ -96,6 +96,8 @@ def definitions(config, allowed_names, timeout=10):
         if "*" not in allowed_names:
             allowed = set(allowed_names)
             tools = [t for t in tools if _tool_name(t) in allowed]
+    except CancelledError:
+        raise
     except Exception as error:
         errors.log_private("tools definitions failed", error)
         return [], "tools service unavailable"
@@ -106,8 +108,13 @@ def definitions(config, allowed_names, timeout=10):
     return tools, None
 
 
+def clear_definitions_cache():
+    with _definitions_lock:
+        _definitions_cache.clear()
+
+
 def call(config, agent_id, root, tool_name, arguments, root_token=None,
-         timeout=DEFAULT_CALL_TIMEOUT):
+         timeout=DEFAULT_CALL_TIMEOUT, token=None, session_id=""):
     """Execute one tool through the tools service. Returns text.
 
     Root is honored only with a root token to forward; a bare
@@ -123,10 +130,13 @@ def call(config, agent_id, root, tool_name, arguments, root_token=None,
         result = _call_json(config["tools_url"].rstrip("/") + "/call",
                             headers, {
                                 "agent": agent_id,
+                                "session": session_id,
                                 "root": authorized_root,
                                 "tool": tool_name,
                                 "arguments": arguments,
-                            }, timeout=timeout)
+                            }, timeout=timeout, token=token)
+    except CancelledError:
+        raise
     except Exception as error:
         errors.log_private(f"tool call {tool_name!r} failed", error)
         return "Tool error: tools service unavailable"
