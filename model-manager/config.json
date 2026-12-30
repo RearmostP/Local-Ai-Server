@@ -15,8 +15,9 @@
       "weights_dir": "/srv/ai/basalt/models"
     },
     "comfyui": {
-      "url": "http://127.0.0.1:8189",
-      "weights_dir": "/srv/ai/models"
+      "url": "http://127.0.0.1:8188",
+      "disabled": true,
+      "note": "Removed 2026-12-30, rebuild on new disk. See model-manager/IMAGE-MODELS.md. When re-enabling: start_cmd must listen on 127.0.0.1 only (--listen 127.0.0.1, never 0.0.0.0) and a stop_cmd must be defined."
     },
     "ollama": {
       "url": "http://127.0.0.1:11434",
@@ -24,5 +25,7 @@
     }
   },
   "port": 18110,
-  "agents_url": "http://127.0.0.1:18111"
+  "agents_url": "http://127.0.0.1:18111",
+  "internal_token_file": "../.internal-token",
+  "root_token_file": "../.root-token"
 }

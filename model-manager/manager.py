@@ -6,6 +6,7 @@ Code lives in src/, one topic per file:
   src/engines.py  start, stop, status of Basalt / Ollama / ComfyUI
   src/guards.py   protection mechanisms
   src/memory.py   memory scan tool
+  src/tokens.py   internal/root token files, fail closed
   src/server.py   HTTP interface
 """
 import os

@@ -13,4 +13,6 @@ SERVICE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 def load_config():
     path = os.path.join(SERVICE_DIR, "config.json")
     with open(path, encoding="utf-8") as f:
-        return json.load(f)
+        config = json.load(f)
+    config["_service_dir"] = SERVICE_DIR
+    return config
