@@ -1,4 +1,4 @@
-/* הגדרות מחוברות: חומרה אמיתית, מנועים, אג'נטים */
+/* הגדרות מחוברות: חומרה אמיתית ואג'נטים. מנועים ב-js/engines.js */
 function openSettings() {
   if (isMobile()) toggleSidebar(false);
   document.getElementById('settingsOverlay').classList.add('open');
@@ -6,6 +6,8 @@ function openSettings() {
   refreshSettings();
 }
 function closeSettings() {
+  /* סוגרים רק את סיבת החומרה: מעקב הדלקת מנוע ממשיך גם כשההגדרות סגורות */
+  stopSettingsPolling('hardware');
   document.getElementById('settingsOverlay').classList.remove('open');
 }
 function openSettingsView(viewId, title) {
@@ -14,6 +16,26 @@ function openSettingsView(viewId, title) {
   document.querySelectorAll('.settings-view').forEach(v => v.classList.add('hidden'));
   document.getElementById('view-' + viewId).classList.remove('hidden');
   if (viewId !== 'home') refreshSettings();
+  /* מוניטור חומרה חי: ריענון כל 2 שניות רק כשהוא פתוח */
+  if (viewId === 'hardware') startSettingsPolling('hardware');
+  else stopSettingsPolling('hardware');
+}
+/* Polling אחד בלבד לכל הממשק. סיבות: 'hardware' כשהמוניטור פתוח,
+   'engine' בזמן הדלקת מנוע (js/engines.js). הטיימר רץ כל עוד יש
+   סיבה אחת לפחות, אז הדלקה מעל מוניטור פתוח לא מכפילה בקשות. */
+const settingsPollReasons = new Set();
+function startSettingsPolling(reason) {
+  settingsPollReasons.add(reason);
+  if (!AppState.hardwareTimer) {
+    AppState.hardwareTimer = setInterval(refreshSettings, 2000);
+  }
+}
+function stopSettingsPolling(reason) {
+  settingsPollReasons.delete(reason);
+  if (!settingsPollReasons.size && AppState.hardwareTimer) {
+    clearInterval(AppState.hardwareTimer);
+    AppState.hardwareTimer = null;
+  }
 }
 function settingsBack() {
   if (AppState.settingsView === 'home') closeSettings();
@@ -27,7 +49,42 @@ function setText(id, text){
   const el = document.getElementById(id);
   if (el) el.textContent = text;
 }
+function clearHardware() {
+  /* כשל/אין מדידה: לא משאירים מספרים ישנים על המסך */
+  setText('vramVal', 'לא נמדד');
+  setBar('vramBar', 0);
+  setText('gpuLoad', 'לא נמדד');
+  setBar('gpuBar', 0);
+  setText('ramVal', 'לא נמדד');
+  setBar('ramBar', 0);
+  renderCpu(null);
+}
+/* הגנת חפיפה: ריענון אחד בכל רגע. קריאה בזמן ריענון מסמנת עוד
+   סבב אחד אחריו ומחכה לו, כדי שמי שמחכה לאימות (הדלקה/פריקה)
+   לא יקבל מצב מלפני הפעולה שלו. מחזיר true רק אם הסבב הצליח. */
+let refreshPromise = null;
+let refreshQueued = false;
+let refreshOk = false;
 async function refreshSettings(){
+  if (refreshPromise) {
+    refreshQueued = true;
+    await refreshPromise;
+    return refreshOk;
+  }
+  refreshPromise = (async () => {
+    do {
+      refreshQueued = false;
+      refreshOk = await refreshSettingsOnce();
+    } while (refreshQueued);
+  })();
+  try {
+    await refreshPromise;
+    return refreshOk;
+  } finally {
+    refreshPromise = null;
+  }
+}
+async function refreshSettingsOnce(){
   try {
     const [status, memory, agents] = await Promise.all([
       apiGet('/api/status'), apiGet('/api/memory'), apiGet('/api/agents'),
@@ -36,16 +93,22 @@ async function refreshSettings(){
     renderEngines();
     renderAgents(agents.agents || []);
     setText('connStatus', 'מחובר');
-    /* VRAM: "used MiB, total MiB" */
+    /* VRAM: "used MiB, total MiB". בלי התאמה = לא נמדד, לא ערך ישן */
     const vram = String(memory.vram_total || '');
     const m = vram.match(/([\d,]+)\s*MiB,\s*([\d,]+)\s*MiB/);
-    if (m) {
-      const used = parseInt(m[1].replace(/,/g,''), 10);
-      const total = parseInt(m[2].replace(/,/g,''), 10);
-      setText('vramVal', (used/1024).toFixed(1) + ' / ' + (total/1024).toFixed(1) + ' GB');
-      setBar('vramBar', used / total * 100);
-      setText('gpuLoad', Math.round(used / total * 100) + '% VRAM');
-      setBar('gpuBar', used / total * 100);
+    const vramUsed = m ? parseInt(m[1].replace(/,/g,''), 10) : NaN;
+    const vramTotal = m ? parseInt(m[2].replace(/,/g,''), 10) : NaN;
+    if (vramTotal > 0) {
+      setText('vramVal', (vramUsed/1024).toFixed(1) + ' / ' +
+        (vramTotal/1024).toFixed(1) + ' GB');
+      setBar('vramBar', vramUsed / vramTotal * 100);
+      setText('gpuLoad', Math.round(vramUsed / vramTotal * 100) + '% VRAM');
+      setBar('gpuBar', vramUsed / vramTotal * 100);
+    } else {
+      setText('vramVal', 'לא נמדד');
+      setBar('vramBar', 0);
+      setText('gpuLoad', 'לא נמדד');
+      setBar('gpuBar', 0);
     }
     /* RAM: MemTotal / MemAvailable בקילובייט */
     const ram = memory.ram || {};
@@ -56,163 +119,57 @@ async function refreshSettings(){
       const totalGb = totalKb / 1024 / 1024;
       setText('ramVal', usedGb.toFixed(1) + ' / ' + totalGb.toFixed(1) + ' GB');
       setBar('ramBar', usedGb / totalGb * 100);
+    } else {
+      setText('ramVal', 'לא נמדד');
+      setBar('ramBar', 0);
     }
-    /* CPU לא נמדד ב-API, לא ממציאים מספר */
+    renderCpu(memory.cpu);
+    return true;
+  } catch (e) {
+    /* apiGet זורק על שגיאת HTTP: לא "מחובר", בלי חומרה/מנועים ישנים */
+    setText('connStatus', 'לא מחובר');
+    AppState.engines = {};
+    renderEngines();
+    clearHardware();
+    return false;
+  }
+}
+function renderCpu(cpu){
+  /* CPU אמיתי מ-/proc/stat בשרת: אחוז כולל, ליבות, טמפרטורה */
+  const box = document.getElementById('cpuCores');
+  if (!cpu || typeof cpu.percent !== 'number') {
     setText('cpuLoad', 'לא נמדד');
     setBar('cpuBar', 0);
-  } catch (e) {
-    setText('connStatus', 'לא מחובר');
-  }
-}
-function engineState(name){
-  const e = AppState.engines[name.toLowerCase()];
-  return e ? e.state : 'off';
-}
-function engineRunning(e){
-  /* מנוע פועל = השירות למעלה או בטעינה, גם בלי מודל טעון */
-  return !!(e && (e.up || e.state === 'loaded' || e.state === 'loading'));
-}
-function renderEngines(){
-  /* מצב אמיתי מהשרת: loaded רק כשמודל באמת ב-VRAM */
-  const basalt = AppState.engines.basalt || {};
-  const ollama = AppState.engines.ollama || {};
-  const basaltLoaded = basalt.state === 'loaded';
-  const ollamaLoaded = ollama.state === 'loaded';
-  const basaltRunning = engineRunning(basalt);
-  const ollamaRunning = engineRunning(ollama);
-  /* המנוע הפעיל מודגש בלבן: טעון קודם, אחרת מי שפועל */
-  const loadingId = basalt.state === 'loading' ? 'basalt' :
-    ollama.state === 'loading' ? 'ollama' : null;
-  const activeId = loadingId || (basaltLoaded ? 'basalt' : ollamaLoaded ? 'ollama' :
-    basaltRunning ? 'basalt' : ollamaRunning ? 'ollama' : null);
-  const active = activeId === 'basalt' ? 'Basalt' :
-    activeId === 'ollama' ? 'Ollama' : 'אין';
-  setText('menuActiveEngine', active);
-  document.getElementById('engineOllama').classList.toggle('active', activeId === 'ollama');
-  document.getElementById('engineBasalt').classList.toggle('active', activeId === 'basalt');
-  setText('activeModelName',
-    loadingId ? ('טוען את ' + (loadingId === 'basalt' ? 'Basalt' : 'Ollama') + '...') :
-    basaltLoaded ? (basalt.model || 'Basalt') :
-    ollamaLoaded ? (ollama.model || 'Ollama') : 'אין מודל טעון כרגע');
-  /* ברירת מחדל: המנוע הפעיל */
-  if (!AppState.selectedEngine && activeId) AppState.selectedEngine = activeId;
-  renderModelList();
-}
-function renderModelList(){
-  /* רק מודלים של המנוע הנבחר, ורק כשהוא פועל */
-  const box = document.getElementById('modelList');
-  if (!box) return;
-  box.innerHTML = '';
-  const id = AppState.selectedEngine;
-  const label = id === 'basalt' ? 'Basalt' : id === 'ollama' ? 'Ollama' : '';
-  const e = id ? (AppState.engines[id] || {}) : {};
-  if (id && e.state === 'loading' && !(e.models || []).length) {
-    box.innerHTML = '<div class="model-row"><div class="model-name">טוען את ' +
-      label + '...</div></div>';
+    if (box) box.innerHTML = '';
+    setText('cpuSub', '');
     return;
   }
-  if (!id || !engineRunning(e)) {
-    box.innerHTML = '<div class="model-row"><div class="model-name">' +
-      (label ? label + ' כבוי כרגע' : 'אין מנוע פועל כרגע') + '</div></div>';
-    return;
-  }
-  (e.models || []).forEach(name => {
-    const row = document.createElement('div');
-    row.className = 'model-row';
-    const title = document.createElement('div');
-    title.className = 'model-name mono';
-    title.textContent = name + ' · ' + label;
-    const btn = document.createElement('button');
-    btn.className = 'load-btn';
-    btn.textContent = (e.model === name) ? 'Loaded' : 'Load';
-    btn.disabled = (e.model === name);
-    btn.onclick = () => loadModel(id, name);
-    row.appendChild(title);
-    row.appendChild(btn);
-    box.appendChild(row);
-  });
-  if (!box.children.length) {
-    box.innerHTML = '<div class="model-row"><div class="model-name">אין מודלים זמינים ב־' + label + '</div></div>';
-  }
-}
-async function startEngine(engine, model) {
-  if (AppState.engineBusy) {
-    return {ok: false, state: engineState(engine),
-            error: 'פעולת מנוע כבר רצה, המתן לסיומה'};
-  }
-  AppState.engineBusy = true;
-  /* טעינה יכולה לקחת דקות: לא סומכים רק על תשובת ה-POST.
-     עוקבים אחרי /api/status תוך כדי, ובסוף בודקים סטטוס אמיתי
-     לפני שמציגים שגיאה — המנוע יכול לעלות גם אם ה-POST נכשל. */
-  const poll = setInterval(refreshSettings, 2000);
-  let data;
-  try {
-    data = await apiPost('/api/engine/start', {engine, model});
-  } catch (e) {
-    data = {error: 'החיבור לשרת נכשל'};
-  } finally {
-    clearInterval(poll);
-  }
-  try {
-    await refreshSettings();
-    const state = engineState(engine);
-    if (state === 'loaded' || state === 'loading') {
-      const e = AppState.engines[engine] || {};
-      return {ok: true, state, model: e.model || model};
+  const pct = Math.round(cpu.percent);
+  const temp = typeof cpu.temp_c === 'number'
+    ? ' · ' + Math.round(cpu.temp_c) + '°C' : '';
+  setText('cpuLoad', pct + '%' + temp);
+  setBar('cpuBar', cpu.percent);
+  const cores = Array.isArray(cpu.cores) ? cpu.cores : [];
+  if (box) {
+    /* בונים מחדש רק כשמספר הליבות משתנה, אחרת מעדכנים גובה */
+    if (box.children.length !== cores.length) {
+      box.innerHTML = '';
+      cores.forEach(() => {
+        const bar = document.createElement('div');
+        bar.className = 'cpu-core';
+        box.appendChild(bar);
+      });
     }
-    return {ok: false, state, error: data.error || 'המנוע לא עלה'};
-  } finally {
-    AppState.engineBusy = false;
+    cores.forEach((corePct, i) => {
+      box.children[i].style.height =
+        Math.max(10, Math.min(100, corePct)) + '%';
+      box.children[i].title = 'ליבה ' + i + ': ' + Math.round(corePct) + '%';
+    });
   }
-}
-async function setEngine(engine) {
-  if (AppState.engineBusy) {
-    showToast('פעולת מנוע כבר רצה, המתן לסיומה'); return;
-  }
-  const id = engine.toLowerCase();
-  AppState.selectedEngine = id;
-  const e = AppState.engines[id] || {};
-  if (e.state === 'loaded') { renderEngines(); return; }
-  /* הדגשה לבנה עוברת מיד בלחיצה, עם מצב טוען */
-  AppState.engines[id] = Object.assign({}, e, {state: 'loading', up: true});
-  renderEngines();
-  const model = (e.models || [])[0] || null;
-  showToast('מדליק את ' + engine + '...');
-  const result = await startEngine(id, model);
-  showToast(result.ok
-    ? (engine + ': ' + (result.state === 'loading' ? 'טוען...' : 'נטען'))
-    : ('שגיאה: ' + result.error));
-}
-async function unloadModel() {
-  if (AppState.engineBusy) {
-    showToast('פעולת מנוע כבר רצה, המתן לסיומה'); return;
-  }
-  const basalt = AppState.engines.basalt || {};
-  const ollama = AppState.engines.ollama || {};
-  const active = basalt.state === 'loaded' || basalt.up ? 'basalt' :
-    (ollama.state === 'loaded' || ollama.up ? 'ollama' : null);
-  if (!active) { showToast('אין מודל טעון כרגע'); return; }
-  AppState.engineBusy = true;
-  try {
-    showToast('פורק את ' + active + '...');
-    const data = await apiPost('/api/engine/stop', {engine: active});
-    showToast(data.error ? ('שגיאה: ' + data.error) : 'המודל נפרק מה-VRAM');
-    await refreshSettings();
-  } catch (e) {
-    showToast('שגיאה: החיבור לשרת נכשל');
-  } finally {
-    AppState.engineBusy = false;
-  }
-}
-async function loadModel(engine, name) {
-  if (AppState.engineBusy) {
-    showToast('פעולת מנוע כבר רצה, המתן לסיומה'); return;
-  }
-  showToast('טוען את ' + name + '...');
-  const result = await startEngine(engine, name);
-  showToast(result.ok
-    ? (result.state === 'loading' ? ('טוען את ' + name + '...') : ('נטען: ' + (result.model || name)))
-    : ('שגיאה: ' + result.error));
+  setText('cpuSub', cores.length
+    ? cores.length + ' ליבות · עמוסה ביותר ' +
+      Math.round(Math.max(...cores)) + '%'
+    : '');
 }
 function renderAgents(list){
   AppState.agents = list.filter(a => !a.root);
@@ -229,6 +186,13 @@ function renderAgents(list){
     b.querySelector('.row-title').textContent = a.name;
     b.querySelector('.row-sub').textContent = (a.tools || []).join(', ');
     b.onclick = () => {
+      if (a.id !== AppState.agent) {
+        /* אג'נט חדש = שיחה חדשה: לא שולחים לו session של אג'נט אחר */
+        AppState.session = 'web-' + Date.now();
+        clearAttachment();
+        document.getElementById('messagesContainer').innerHTML =
+          '<div class="empty-chat">שיחה חדשה מוכנה.</div>';
+      }
       AppState.agent = a.id;
       AppState.agentName = a.name;
       showToast('האג׳נט הפעיל: ' + a.name);
