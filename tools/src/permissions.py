@@ -388,6 +388,23 @@ def scoped_config(config, agent, session, root):
     agent = _safe_part(agent)
     if not agent:
         return None, "unknown agent"
+    # A deleted agent stays deleted here too: the tombstone the
+    # agents service writes on delete hides even a seed agent,
+    # whose definition still exists in config/system.json.
+    # A corrupt tombstone fails closed rather than resurrecting
+    # an agent David deleted.
+    tombstone = os.path.join(config.get("agents_dir") or "",
+                             ".deleted-agents.json")
+    if os.path.isfile(tombstone):
+        try:
+            with open(tombstone, encoding="utf-8") as f:
+                deleted = json.load(f)
+        except (OSError, ValueError):
+            return None, "agent definition is invalid"
+        if isinstance(deleted, dict):
+            deleted = deleted.get("deleted", [])
+        if isinstance(deleted, list) and agent in deleted:
+            return None, "unknown agent"
     definition = None
     for candidate in config.get("agents", []):
         if candidate.get("id") == agent:

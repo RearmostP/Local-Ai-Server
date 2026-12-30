@@ -2,9 +2,14 @@
 
 Without root the command runs in a bubblewrap sandbox: only the
 allowed dirs are bound writable, system dirs read-only, no /etc,
-no home, no network. A working-dir check alone is not a boundary,
-because `cat /etc/hostname` ignores the working dir. With root the
-command runs directly, anywhere. Every call is logged by the server.
+no home, and no direct network. The one network door is the
+allowlist proxy (netproxy.py): https_proxy inside points at a
+forwarder to a Unix socket bound in from outside, and only
+GitHub hosts on port 443 pass (exec_network_allowlist in config;
+empty list = no network at all). A working-dir check alone is
+not a boundary, because `cat /etc/hostname` ignores the working
+dir. With root the command runs directly, anywhere. Every call
+is logged by the server.
 
 exec_sandbox=false does not quietly drop that boundary: non-root
 exec is refused (fail closed) unless the config also sets
@@ -28,7 +33,21 @@ import subprocess
 import sys
 import time
 
+from netproxy import DEFAULT_ALLOWLIST, AllowlistProxy
 from permissions import Rejected, allowed_dirs, resolve_path
+
+PROXY_PORT = 3128
+PROXY_DIR_INSIDE = "/run/github-proxy"
+
+# Starts the in-sandbox forwarder, waits for its ready file,
+# then runs the user's command ($1) and exits with its code.
+SANDBOX_WRAPPER = (
+    "python3 {dir}/forwarder.py {dir}/proxy.sock {port} "
+    "{dir}/ready & FPID=$!; "
+    "i=0; while [ ! -e {dir}/ready ] && [ $i -lt 50 ]; do "
+    "sleep 0.1; i=$((i+1)); done; "
+    "sh -c \"$1\"; rc=$?; kill $FPID 2>/dev/null; exit $rc"
+).format(dir=PROXY_DIR_INSIDE, port=PROXY_PORT)
 
 DEFAULT_OUTPUT_LIMIT_BYTES = 262144
 
@@ -44,7 +63,7 @@ SANDBOX_OFF_NO_ACK = (
     "unsandboxed exec, or use root")
 
 
-def sandbox_argv(config, cwd, command, dirs=None):
+def sandbox_argv(config, cwd, command, dirs=None, proxy=None):
     if dirs is None:
         dirs = allowed_dirs(config)
     if not dirs:
@@ -59,10 +78,35 @@ def sandbox_argv(config, cwd, command, dirs=None):
             "--symlink", "usr/bin", "/bin",
             "--proc", "/proc", "--dev", "/dev",
             "--tmpfs", "/tmp",
-            "--unshare-all", "--die-with-parent"]
+            "--unshare-all", "--die-with-parent",
+            # No home inside; git still wants one for config.
+            "--setenv", "HOME", "/tmp",
+            "--setenv", "GIT_TERMINAL_PROMPT", "0"]
+    if os.path.isdir("/etc/ssl"):
+        # CA certificates only, so git/curl can verify TLS to
+        # the allowlisted hosts. Rest of /etc stays hidden.
+        argv += ["--ro-bind", "/etc/ssl", "/etc/ssl"]
     for allowed in dirs:
         argv += ["--bind", allowed, allowed]
-    argv += ["--chdir", cwd, "sh", "-c", command]
+    if proxy is not None:
+        # The proxy temp dir (socket + forwarder) is the only
+        # network door; https_proxy sends git/curl through it,
+        # and the outside proxy enforces the GitHub allowlist.
+        # Unsetting the env vars gains nothing: the namespace
+        # itself has no route out and no DNS.
+        proxy_url = f"http://127.0.0.1:{PROXY_PORT}"
+        argv += ["--tmpfs", "/run",
+                 "--bind", proxy.dir, PROXY_DIR_INSIDE,
+                 "--setenv", "https_proxy", proxy_url,
+                 "--setenv", "http_proxy", proxy_url,
+                 "--setenv", "HTTPS_PROXY", proxy_url,
+                 "--setenv", "HTTP_PROXY", proxy_url,
+                 "--setenv", "no_proxy", "",
+                 "--setenv", "NO_PROXY", ""]
+        argv += ["--chdir", cwd, "sh", "-c", SANDBOX_WRAPPER,
+                 "sh", command]
+    else:
+        argv += ["--chdir", cwd, "sh", "-c", command]
     return argv
 
 
@@ -197,9 +241,16 @@ def exec_command(config, root, command, working_dir=None, timeout=None):
     if sandboxed and not shutil.which("bwrap"):
         raise Rejected("exec without root needs bubblewrap (bwrap), not found")
     if sandboxed:
-        returncode, out_b, err_b, note = _run_capped(
-            sandbox_argv(config, cwd, command, dirs), False, cwd,
-            limit, output_limit)
+        allowlist = config.get("exec_network_allowlist",
+                               list(DEFAULT_ALLOWLIST))
+        proxy = AllowlistProxy(allowlist).start() if allowlist else None
+        try:
+            returncode, out_b, err_b, note = _run_capped(
+                sandbox_argv(config, cwd, command, dirs, proxy),
+                False, cwd, limit, output_limit)
+        finally:
+            if proxy is not None:
+                proxy.stop()
     else:
         returncode, out_b, err_b, note = _run_capped(
             command, True, cwd, limit, output_limit)
