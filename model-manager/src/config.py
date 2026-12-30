@@ -1,18 +1,14 @@
-"""Load config.json that sits next to the service.
+"""Config for the model-manager service: central three files.
 
-All paths, ports and commands come from there. No hard-coded paths
-in code, so the same project runs on the current server and later
-on the new NVMe by changing config only.
+See central_config.py: config/system.json, config/engines.json,
+config/secrets.json. This file only names the service.
 """
-import json
 import os
+
+from central_config import load_central
 
 SERVICE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
-def load_config():
-    path = os.path.join(SERVICE_DIR, "config.json")
-    with open(path, encoding="utf-8") as f:
-        config = json.load(f)
-    config["_service_dir"] = SERVICE_DIR
-    return config
+def load_config(path=None):
+    return load_central("model-manager", SERVICE_DIR, path)

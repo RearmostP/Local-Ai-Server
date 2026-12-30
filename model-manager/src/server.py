@@ -4,6 +4,7 @@ GET  /status   engine states
 GET  /memory   memory scan
 POST /start    {"engine": "basalt"}
 POST /stop     {"engine": "basalt"}
+POST /emergency-unload  {}  stop every engine, free VRAM/RAM
 POST /chat     {"messages": [...], "model": ..., "tools": [...]}
 
 Every endpoint, GET included, requires the X-Internal-Token header
@@ -166,6 +167,11 @@ def make_handler(engines, config):
                     # successful empty answer.
                     self.send_json(
                         result, 502 if result.get("error") else 200)
+                    return
+
+                if path == "/emergency-unload":
+                    result = engines.emergency_unload()
+                    self.send_json(result, 200 if result["ok"] else 502)
                     return
 
                 engine = request.get("engine")
