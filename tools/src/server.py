@@ -2,7 +2,7 @@
 
 GET  /status   tools, allowed dirs, levels
 GET  /tools    definitions for the brain
-POST /call     {"agent", "root", "tool", "arguments"}
+POST /call     {"agent", "session", "root", "tool", "arguments"}
                -> {"ok": true, "result": ...} or {"ok": false, "error": ...}
 
 Every endpoint requires X-Internal-Token matching the internal
@@ -36,7 +36,8 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from permissions import Rejected, ToolError, allowed_dirs, check_level
+from permissions import (Rejected, ToolError, allowed_dirs,
+                         check_level, scoped_config)
 from registry import BY_NAME, definitions
 from tokens import check_token
 
@@ -133,15 +134,19 @@ def _client_error(error):
     return "tool failed"
 
 
-def call_tool(config, agent, root, tool_name, arguments):
+def call_tool(config, agent, root, tool_name, arguments, session=""):
     tool = BY_NAME.get(tool_name)
     if not tool:
         log_call(config, agent, root, tool_name,
                  "unknown_tool", "unknown tool")
         return {"ok": False, "error": "unknown tool"}
+    scoped, error = scoped_config(config, agent, session, bool(root))
+    if error:
+        log_call(config, agent, root, tool_name, "rejected", error)
+        return {"ok": False, "error": f"rejected: {error}"}
     try:
-        check_level(config, tool_name, root)
-        result = tool["execute"](config, bool(root), arguments or {})
+        check_level(scoped, tool_name, root)
+        result = tool["execute"](scoped, bool(root), arguments or {})
     except Rejected as error:
         log_call(config, agent, root, tool_name, "rejected",
                  f"{type(error).__name__}: {error}")
@@ -316,7 +321,8 @@ def make_handler(config):
                                       "X-Root-Token"}, 403)
                         return
                 self.send_json(call_tool(
-                    config, agent, root, tool_name, arguments))
+                    config, agent, root, tool_name, arguments,
+                    session=request.get("session", "")))
             except (BrokenPipeError, ConnectionResetError):
                 pass
             except Exception as error:
