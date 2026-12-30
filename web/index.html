@@ -9,8 +9,9 @@
   <!-- ממשק סופי מחובר למערכת. בלי תלויות חיצוניות. -->
   <link rel="stylesheet" href="css/base.css" />
   <link rel="stylesheet" href="css/sidebar.css" />
-  <link rel="stylesheet" href="css/chat.css" />
+  <link rel="stylesheet" href="css/chat.css?v=2" />
   <link rel="stylesheet" href="css/settings.css" />
+  <link rel="stylesheet" href="css/agents.css?v=3" />
 </head>
 <body>
 
@@ -66,6 +67,21 @@
       </button>
     </div>
   </aside>
+
+  <!-- Agent picker in chat: switch agent without settings -->
+  <button id="agentPickerBtn" onclick="toggleAgentPicker()"
+    class="agent-picker-btn" title="בחירת אג׳נט">
+    <span id="agentPickerName">אג׳נט</span>
+    <svg class="icon-sm" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24">
+      <path stroke-linecap="round" stroke-linejoin="round" d="m19.5 8.25-7.5 7.5-7.5-7.5" />
+    </svg>
+  </button>
+  <div id="agentPickerBackdrop" class="delete-backdrop hidden"
+    onclick="toggleAgentPicker(false)"></div>
+  <div id="agentPickerSheet" class="agent-picker-sheet hidden">
+    <div class="delete-title">בחירת אג׳נט</div>
+    <div id="agentPickerList"></div>
+  </div>
 
   <!-- Main Chat Area -->
   <main class="main">
@@ -158,7 +174,7 @@
                 </span>
                 <div class="">
                   <div class="row-title">ניהול אג׳נטים</div>
-                  <div class="row-sub">בחירת אג׳נט פעיל</div>
+                  <div class="row-sub">יצירה, עריכה ובחירת אג׳נט פעיל</div>
                 </div>
               </div>
               <svg class="chevron" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="m8.25 4.5 7.5 7.5-7.5 7.5" /></svg>
@@ -339,30 +355,109 @@
           </div>
         </div>
 
-        <!-- SUB-VIEW: AGENTS (EMPTY) -->
+        <!-- SUB-VIEW: AGENTS (list; create/edit are separate windows) -->
         <div id="view-agents" class="settings-view hidden">
-          <div class="agents-empty">
-            <div id="agentList" style="width:100%"></div>
+          <div class="group divided">
+            <div class="models-head">אג׳נטים</div>
+            <div id="agentList"></div>
           </div>
+          <div class="agent-window-btns">
+            <button onclick="openAgentCreate()" class="primary-btn">יצירת אג׳נט</button>
+            <button onclick="openAgentEdit()" class="secondary-btn">עריכת אג׳נט</button>
+          </div>
+        </div>
+
+        <!-- SUB-VIEW: AGENT CREATE (window 1) -->
+        <div id="view-agent-create" class="settings-view tight hidden">
           <div class="card">
-            <div class="section-title">אג׳נט חדש</div>
+            <div class="field">
+              <label class="row-sub">תבנית</label>
+              <select id="newAgentTemplate" onchange="applyAgentTemplate()">
+                <option value="">בלי תבנית, אישיות חופשית</option>
+              </select>
+            </div>
+            <div class="field">
+              <label class="row-sub">שם</label>
+              <input id="newAgentName" type="text" placeholder="למשל: קוד" />
+            </div>
             <div class="field">
               <label class="row-sub">מזהה (אנגלית, בלי רווחים)</label>
               <input id="newAgentId" type="text" dir="ltr" class="mono" placeholder="code" />
             </div>
             <div class="field">
+              <label class="row-sub">אישיות והוראות תפקיד</label>
+              <textarea id="newAgentPersonality" rows="7"
+                placeholder="מי האג׳נט הזה ואיך הוא עובד…"></textarea>
+            </div>
+            <div class="field">
+              <label class="row-sub">כלים</label>
+              <select id="newAgentProfile"
+                onchange="syncScopeSelect('newAgentProfile', 'newAgentScope')">
+                <option value="standard">כל הכלים</option>
+                <option value="readonly">קריאה בלבד</option>
+              </select>
+            </div>
+            <div class="field">
+              <label class="row-sub">טווח קריאה (קריאה בלבד)</label>
+              <select id="newAgentScope" disabled>
+                <option value="sandbox">ארגז השיחה וה־workspace שלו</option>
+                <option value="system">כל עץ המערכת, חוץ מרגיש</option>
+              </select>
+            </div>
+            <label class="agent-check">
+              <input id="newAgentRoot" type="checkbox" />
+              <span>מותר Root בשיחה</span>
+            </label>
+            <button id="createAgentBtn" onclick="createAgent()" class="primary-btn">צור אג׳נט</button>
+          </div>
+        </div>
+
+        <!-- SUB-VIEW: AGENT EDIT (window 2) -->
+        <div id="view-agent-edit" class="settings-view tight hidden">
+          <div class="card">
+            <div class="field">
+              <label class="row-sub">אג׳נט לעריכה</label>
+              <select id="editAgentSelect"
+                onchange="loadAgentForEdit(this.value)"></select>
+            </div>
+            <div class="field">
               <label class="row-sub">שם</label>
-              <input id="newAgentName" type="text" placeholder="קוד" />
+              <input id="editAgentName" type="text" />
             </div>
             <div class="field">
               <label class="row-sub">אישיות והוראות תפקיד</label>
-              <textarea id="newAgentPersonality" rows="5" style="width:100%;resize:vertical"
-                placeholder="מי האג׳נט הזה ואיך הוא עובד…"></textarea>
+              <textarea id="editAgentPersonality" rows="7"></textarea>
             </div>
-            <label class="row-sub">
-              <input id="newAgentRoot" type="checkbox" /> מותר Root בשיחה
+            <div class="field">
+              <label class="row-sub">זיכרון מאושר (memory.md)</label>
+              <textarea id="editAgentMemory" rows="7"></textarea>
+            </div>
+            <div class="field">
+              <label class="row-sub">כלים</label>
+              <select id="editAgentProfile"
+                onchange="syncScopeSelect('editAgentProfile', 'editAgentScope')">
+                <option value="standard">כל הכלים</option>
+                <option value="readonly">קריאה בלבד</option>
+              </select>
+            </div>
+            <div class="field">
+              <label class="row-sub">טווח קריאה (קריאה בלבד)</label>
+              <select id="editAgentScope" disabled>
+                <option value="sandbox">ארגז השיחה וה־workspace שלו</option>
+                <option value="system">כל עץ המערכת, חוץ מרגיש</option>
+              </select>
+            </div>
+            <label class="agent-check">
+              <input id="editAgentRoot" type="checkbox" />
+              <span>מותר Root בשיחה</span>
             </label>
-            <button onclick="createAgent()" class="primary-btn">צור אג׳נט</button>
+            <button id="saveAgentBtn" onclick="saveAgentEdit()" class="primary-btn">שמור</button>
+          </div>
+          <div class="card">
+            <div class="section-title">מחיקת אג׳נט</div>
+            <div class="row-sub">מוחק את כל תיקיית האג׳נט: שיחות, workspace וזיכרון</div>
+            <div id="deleteAgentNote" class="row-sub"></div>
+            <button id="deleteAgentBtn" onclick="openDeleteAgentConfirm()" class="emergency-btn agent-delete-btn">מחק אג׳נט</button>
           </div>
         </div>
 
@@ -404,6 +499,15 @@
     <button class="delete-cancel" onclick="closeEmergencyConfirm()">ביטול</button>
   </div>
 
+  <!-- Delete agent confirm -->
+  <div id="deleteAgentBackdrop" class="delete-backdrop hidden" onclick="closeDeleteAgentConfirm()"></div>
+  <div id="deleteAgentSheet" class="delete-sheet hidden">
+    <div id="deleteAgentTitle" class="delete-title">למחוק את האג׳נט?</div>
+    <div class="delete-sub">כל השיחות, ה־workspace והזיכרון שלו יימחקו</div>
+    <button class="delete-confirm" onclick="confirmDeleteAgent()">מחק אג׳נט</button>
+    <button class="delete-cancel" onclick="closeDeleteAgentConfirm()">ביטול</button>
+  </div>
+
   <!-- Toast Notification -->
   <div id="toast" class="toast"></div>
   <script src="js/state.js"></script>
@@ -415,6 +519,7 @@
   <script src="js/sidebar.js"></script>
   <script src="js/chat.js"></script>
   <script src="js/settings.js"></script>
+  <script src="js/agents.js?v=2"></script>
   <script src="js/engines.js"></script>
   <script src="js/main.js"></script>
 </body>

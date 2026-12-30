@@ -61,7 +61,7 @@
 .send-btn svg{transform:rotate(180deg)}
 
 @media (min-width:768px){
-  .messages{padding:24px 64px 112px}
+  .messages{padding:64px 64px 112px}
   .command-wrap{bottom:24px;padding:0 40px}
 }
 
@@ -101,10 +101,12 @@
   overflow-x:auto;max-width:100%;margin:0 0 10px;
   -webkit-overflow-scrolling:touch;
 }
-.msg-text.md table{border-collapse:collapse;width:100%;font-size:14px}
+/* Wide tables scroll sideways inside .tablewrap instead of
+   squeezing: cells keep their words on one line. */
+.msg-text.md table{border-collapse:collapse;width:max-content;min-width:100%;font-size:14px}
 .msg-text.md th,.msg-text.md td{
   border:1px solid var(--border-subtle);padding:7px 10px;text-align:start;
-  overflow-wrap:anywhere;
+  white-space:nowrap;
 }
 .msg-text.md th{background:var(--surface)}
 .msg-text.md img{max-width:100%;height:auto;border-radius:12px}
@@ -124,6 +126,22 @@
 .msg-text.md .hljs-deletion{color:#f7768e}
 .msg-text.md .hljs-emphasis{font-style:italic}
 .msg-text.md .hljs-strong{font-weight:600}
+
+/* העתקת הודעה ובלוק קוד */
+.copy-btn{
+  display:flex;align-items:center;justify-content:center;
+  width:30px;height:30px;border-radius:9999px;cursor:pointer;
+  color:rgba(142,142,147,.85);transition:background .15s,color .15s;
+}
+.copy-btn:hover{background:rgba(255,255,255,.08);color:var(--text-primary)}
+.copy-btn.copied{color:#30d158}
+.copy-msg-btn{margin-top:2px}
+.code-block{position:relative;margin:0 0 10px}
+.code-block pre{margin:0;padding-top:36px}
+.copy-code-btn{
+  position:absolute;top:6px;right:6px;z-index:1;
+  background:rgba(22,22,24,.85);border:1px solid rgba(255,255,255,.1);
+}
 
 /* עצירת תשובה: כפתור בשורת החשיבה, וכפתור השליחה הופך לעצירה */
 .stop-btn{
