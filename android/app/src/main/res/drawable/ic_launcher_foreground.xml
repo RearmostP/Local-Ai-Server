@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Simple spark on dark, matching the web interface colors. -->
+    <path
+        android:fillColor="#F59E0B"
+        android:pathData="M54,22 L61,47 L86,54 L61,61 L54,86 L47,61 L22,54 L47,47 Z" />
+    <path
+        android:fillColor="#F5F5F7"
+        android:pathData="M54,44 m-6,0 a6,6 0 1,0 12,0 a6,6 0 1,0 -12,0" />
+</vector>
