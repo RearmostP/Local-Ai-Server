@@ -159,3 +159,65 @@ def open_checked(config, path, root, mode="rb", resolved=None):
         os.close(fd)
         raise
     return os.fdopen(fd, mode, **text_kwargs), full
+
+
+def _safe_part(value):
+    value = str(value or "")
+    safe = "".join(c for c in value if c.isalnum() or c in "-_")
+    return safe if safe and safe == value else ""
+
+
+def scoped_config(config, agent, session, root):
+    """Per-chat fence: this conversation sandbox + agent workspace.
+
+    A conversation is closed. Without root, tools reach exactly
+    agents/<id>/conversations/<session>/ (attachments/, files/)
+    and agents/<id>/workspace/ — never another conversation,
+    another agent, personality.md or memory.md. Relative paths
+    land in files/. Root (token-validated, root-capable agent
+    only) lifts the fence. Unknown agent fails closed.
+    Returns (config, error).
+    """
+    agent = _safe_part(agent)
+    if not agent:
+        return None, "unknown agent"
+    definition = None
+    for candidate in config.get("agents", []):
+        if candidate.get("id") == agent:
+            definition = candidate
+            break
+    agents_dir = config.get("agents_dir") or ""
+    home = (definition or {}).get("home_dir") or (
+        os.path.join(agents_dir, agent) if agents_dir else "")
+    root_capable = bool((definition or {}).get("root_capable"))
+    # Agents created at runtime live only on disk: agent.json is
+    # their definition, rescanned here so no restart is needed.
+    if home and os.path.isdir(home):
+        try:
+            import json
+            with open(os.path.join(home, "agent.json"),
+                      encoding="utf-8") as f:
+                meta = json.load(f)
+            if isinstance(meta, dict):
+                root_capable = bool(meta.get("root_capable"))
+                definition = definition or {"id": agent}
+        except (OSError, ValueError):
+            pass
+    if definition is None:
+        return None, "unknown agent"
+    if root and not root_capable:
+        return None, "agent is not root_capable"
+    scoped = dict(config)
+    if root:
+        return scoped, None
+    session = _safe_part(session)
+    dirs = []
+    if session:
+        sandbox = os.path.join(home, "conversations", session)
+        dirs += [os.path.join(sandbox, "files"),
+                 os.path.join(sandbox, "attachments")]
+    dirs.append(os.path.join(home, "workspace"))
+    for directory in dirs:
+        os.makedirs(directory, exist_ok=True)
+    scoped["allowed_dirs"] = dirs
+    return scoped, None
