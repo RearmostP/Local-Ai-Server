@@ -12,12 +12,12 @@ at most 2MB decoded (the interface limit), base64 and field types
 validated, and invalid input raises ValueError, which the server
 turns into HTTP 400. Files land inside the conversation sandbox,
 in its default attachments folder:
-  <conversations_dir>/<agent>/<session>/attachments/
-conversations_dir sits inside the tools allowed_dirs, so the
-agent can read its own attachment without root, and deleting the
-conversation deletes its attachments with it. Older files saved
-in the old global folder stay readable by their full path, which
-is what the session history records. On every save, files in
+  agents/<id>/conversations/<session>/attachments/
+The tools fence for a chat covers exactly that sandbox plus the
+agent workspace, so the agent can read its own attachment
+without root and nothing from another conversation, and
+deleting the conversation deletes its attachments with it.
+On every save, files in
 that conversation older than attachment_retention_days (default
 30) are deleted and the folder is capped at
 attachment_max_files (default 200), oldest first; the message
@@ -65,32 +65,19 @@ def _safe_part(value, fallback):
     return safe or fallback
 
 
-def conversation_dir(config, workspace, agent_id=None, session_id=None):
-    """The conversation sandbox folder for one chat.
+def conversation_dir(config, home, agent_id=None, session_id=None):
+    """The conversation sandbox: agents/<id>/conversations/<session>/.
 
-    <conversations_dir>/<agent>/<session>/ — inside the tools
-    allowed_dirs, so attachments there are readable without root.
+    `home` is the agent folder. The sandbox is closed: history,
+    attachments and written files live here and nowhere else.
     """
-    base = config.get("conversations_dir") or os.path.join(
-        os.path.dirname(os.path.abspath(workspace)),
-        "workspace", "conversations")
-    return os.path.join(base, _safe_part(agent_id, "agent"),
-                        _safe_part(session_id, "default"))
+    from workspace import conversation_dir as _conversation_dir
+    return _conversation_dir(home, session_id or "default")
 
 
-def attachments_dir(config, workspace, agent_id=None, session_id=None):
-    """Default attachments folder inside the conversation sandbox.
-
-    Legacy configs with an explicit attachments_dir and no
-    conversations_dir keep the old per-agent folder.
-    """
-    if config.get("attachments_dir") and not config.get("conversations_dir"):
-        base = config["attachments_dir"]
-        if agent_id:
-            return os.path.join(base, _safe_part(agent_id, "agent"))
-        return base
+def attachments_dir(config, home, agent_id=None, session_id=None):
     return os.path.join(
-        conversation_dir(config, workspace, agent_id, session_id),
+        conversation_dir(config, home, agent_id, session_id),
         "attachments")
 
 

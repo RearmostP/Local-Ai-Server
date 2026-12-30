@@ -9,17 +9,21 @@ Code lives in src/, one topic per file:
   src/errors.py      generic client errors, detail to private log
   src/tokens.py      shared-secret token contract, fail closed
   src/chat.py        chat through an agent, tool loop, session lock
+  src/cancellation.py shim to shared/cancellation.py (stop a turn)
   src/prompt.py      prompt hierarchy with a character budget
-  src/workspace.py   agent workspace, session files, safe session ids
+  src/workspace.py   agent hierarchy folders, safe ids, chat files
+  src/memory.py      approved memory: proposal, then David approves
+  src/context.py     clear model memory on every transition
   src/sessions.py    list / search / rename / read / delete sessions
   src/attachments.py attachment save, limits, cleanup
   src/tools_client.py talk to the tools service
   src/server.py      HTTP interface
 
 Nobody talks to a language model directly. They talk to an agent.
-The agent is the personality, its tools are defined on the agent,
-and the model behind it is only the brain, reached through the
-model manager.
+Every agent is a separate personality with its own folder,
+conversations and workspace. All agents may use all tools;
+permission level differs per agent. The brain is interchangeable
+and reached only through the model manager.
 """
 import os
 import sys

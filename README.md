@@ -14,7 +14,7 @@
 ## עקרונות
 
 - הגדרות מרכזיות בשלושה קבצים ב-`config/`: `system.json` (פורטים, נתיבים, אג'נטים, כלים), `engines.json` (Basalt/Ollama: כתובת, פקודות, מודלים), `secrets.json` (טוקנים, 600, לא בגיטהב). אין נתיבים קשיחים בקוד.
-- קבצים מצורפים חיים בתוך ארגז החול של השיחה: `workspace/conversations/<agent>/<session>/attachments/`. לוגים לפי בעלים: `logs/model-manager|agents|tools|web|engines/`.
+- כל אג'נט אישיות נפרדת בתיקייה משלו: `workspace/agents/<id>/` עם `personality.md`, `memory.md` (מאושר בלבד), `conversations/<session>/` ארגז חול סגור (`chat.jsonl`, `attachments/`, `files/`), ו־`workspace/` משלו. מחיקת שיחה מוחקת את כל הארגז. לוגים לפי בעלים.
 - למערכת יהיה משתמש ייעודי משלה. כרגע הכול ב-`/srv/ai`, במבנה הנכון משתמש נפרד.
 - Root הוא מתג בשיחה, לא אג'נט נפרד. מאחורי הקלעים טוקן, לא משתמש root.
 - שרת פרטי: לא שומרים עליו מתפקד בכל מחיר במהלך בנייה.
@@ -45,8 +45,8 @@ sudo ./install.sh
 ```
 ~/ai-system/
   services/    model-manager, agents, tools, web, shared/ (קוד בלבד)
-  workspace/   agents/adam (SOUL, USER, memory, sessions),
-               conversations/<agent>/<session>/attachments/
+  workspace/   agents/<id>/ personality.md, memory.md,
+               conversations/<session>/, workspace/
   data/        checkpoints/
   logs/        לפי בעלים: model-manager agents tools web engines
   config/      system.json, engines.json, secrets.json (600)
