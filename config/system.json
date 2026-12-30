@@ -8,33 +8,36 @@
   "paths": {
     "workspace": "workspace",
     "agents_home": "workspace/agents",
-    "conversations": "workspace/conversations",
     "data": "data",
     "logs": "logs",
     "models": "models"
   },
-  "default_agent": "adam",
+  "default_agent": "general",
   "agents": [
     {
-      "id": "adam",
-      "name": "אדם",
-      "root": false,
-      "root_capable": true,
-      "tools": [
-        "read_file",
-        "write_file",
-        "edit_file",
-        "list_dir",
-        "exec",
-        "web_search",
-        "web_fetch"
-      ],
-      "model": "basalt-qwen4"
+      "id": "general",
+      "name": "כללי",
+      "root_capable": true
+    },
+    {
+      "id": "code",
+      "name": "קוד",
+      "root_capable": true
+    },
+    {
+      "id": "search",
+      "name": "חיפוש",
+      "root_capable": false
+    },
+    {
+      "id": "consult",
+      "name": "התייעצות",
+      "root_capable": false
     }
   ],
   "tools": {
     "allowed_dirs": [
-      "workspace"
+      "workspace/agents"
     ],
     "tool_levels": {
       "read_file": "always",
