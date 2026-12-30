@@ -8,6 +8,14 @@ or the round limit hits. Nobody talks to the brain directly, and
 the agent itself never touches files or shell: the tools service
 checks permissions and executes.
 
+A user stop (POST /chat/stop with the chat's request_id) cancels
+the turn server-side: the token closes the HTTP connection to the
+model manager (which closes its connection to the engine), the
+turn ends with a clear "[התשובה נעצרה]" assistant note in the
+session instead of a partial or orphaned turn, and the reply
+carries "stopped": true. There is no partial text: generation is
+not streamed, so stopped means stopped, not half an answer.
+
 History order is protected three ways: one lock per session
 serializes chats on the same session; the user message is written
 to the session only after the brain first answers, so a brain
@@ -33,15 +41,17 @@ import socket
 import threading
 import time
 import urllib.error
-import urllib.request
 
 import attachments as attachments_lib
 import errors
 import tokens
 import tools_client
+from cancellation import (CancelledError, CancellationRegistry,
+                          cancellable_json_request, valid_request_id)
 from prompt import budget_from, build_prompt, enforce_budget, truncate_middle
-from workspace import (append_session, ensure_workspace, load_session,
-                       safe_session_id, workspace_of)
+from workspace import (agent_home, append_session, conversation_dir,
+                       ensure_agent, ensure_conversation, load_session,
+                       safe_session_id)
 
 TOOL_GUIDANCE = (
     "You have tools. Use them when the task needs files, commands or "
@@ -53,6 +63,11 @@ TOOL_GUIDANCE = (
 
 FALLBACK_REPLY = ("לא הצלחתי להשלים תשובה בסבב הזה. "
                   "נסה שוב, או בקש ממני להמשיך מהנקודה הזאת.")
+STOPPED_REPLY = "[התשובה נעצרה]"
+
+# One registry for this process: /chat registers its request_id,
+# /chat/stop cancels it (and forwards the stop to the brain).
+_cancellations = CancellationRegistry()
 
 DEFAULT_TOOL_RESULT_MAX_CHARS = 14_000
 
@@ -69,7 +84,8 @@ class _SessionLock:
     with one entry per chat ever opened.
     """
 
-    def __init__(self, workspace, session_id):
+    def __init__(self, workspace, session_id, token=None):
+        self.token = token
         self.key = (os.path.realpath(workspace), session_id)
         with _session_locks_guard:
             entry = _session_locks.get(self.key)
@@ -80,7 +96,18 @@ class _SessionLock:
             self.entry = entry
 
     def __enter__(self):
-        self.entry[0].acquire()
+        # Poll the lock so a stop also releases a queued turn
+        # instead of waiting for the turn ahead of it to finish.
+        try:
+            while not self.entry[0].acquire(timeout=0.2):
+                if self.token is not None:
+                    self.token.raise_if_cancelled()
+        except BaseException:
+            with _session_locks_guard:
+                self.entry[1] -= 1
+                if self.entry[1] <= 0:
+                    _session_locks.pop(self.key, None)
+            raise
         return self
 
     def __exit__(self, *exc):
@@ -126,24 +153,65 @@ def brain_http_status(error):
     return 502
 
 
-def ask_brain(config, definition, messages, tools, timeout=600):
+def ask_brain(config, definition, messages, tools, timeout=600,
+              request_id=None, token=None):
     headers = tokens.internal_headers(config)
     if headers is None:
         raise RuntimeError("internal token missing, call not sent")
     headers["Content-Type"] = "application/json"
     brain_url = config["model_manager_url"].rstrip("/") + "/chat"
-    payload = json.dumps({
-        "model": definition.get("model"),
+    # No model named: the brain is interchangeable, the model
+    # manager routes to whichever engine is loaded.
+    payload = {
         "messages": messages,
         "tools": tools,
-    }).encode()
-    request = urllib.request.Request(brain_url, data=payload, headers=headers)
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        return json.loads(response.read())
+        "request_id": request_id,
+        "timeout_seconds": timeout,
+    }
+    status, data = cancellable_json_request(
+        "POST", brain_url, payload=payload, headers=headers,
+        timeout=timeout, token=token)
+    if status != 200 and isinstance(data, dict):
+        data.setdefault("http_status", status)
+    return data
 
+
+def cancel_chat(config, agent_id, session_id, request_id):
+    """Stop one in-flight turn, here and at the brain.
+
+    The local token closes this service's connection to the model
+    manager; forwarding the stop makes the model manager close
+    its connection to the engine, which is what actually halts
+    generation. Forwarding happens even when the turn has not
+    registered here yet: both registries keep a tombstone, so the
+    chat stops the moment it arrives at either service.
+    """
+    if not valid_request_id(request_id):
+        return {"error": "invalid request_id", "http_status": 400}
+    try:
+        session_id = safe_session_id(session_id)
+    except ValueError as error:
+        return {"error": str(error), "http_status": 400}
+    active, recorded = _cancellations.cancel(
+        request_id, {"agent": agent_id, "session": session_id})
+    brain_recorded = False
+    headers = tokens.internal_headers(config)
+    if headers is not None:
+        try:
+            status, data = cancellable_json_request(
+                "POST",
+                config["model_manager_url"].rstrip("/") + "/chat/cancel",
+                payload={"request_id": request_id}, headers=headers,
+                timeout=5)
+            brain_recorded = status == 200 and bool(data.get("cancelled"))
+        except Exception as error:
+            errors.log_private("brain cancel forward failed", error)
+    return {"cancelled": recorded, "active": active,
+            "brain_cancelled": brain_recorded,
+            "request_id": request_id}
 
 def chat(config, registry, agent_id, session_id, text, root=False,
-         attachment=None, root_token=None):
+         attachment=None, root_token=None, request_id=None):
     # Root is a per-chat switch from the interface, honored only
     # when the server validated the X-Root-Token header and passes
     # the token here to forward to the tools service. It is not
@@ -175,27 +243,79 @@ def chat(config, registry, agent_id, session_id, text, root=False,
                 "http_status": 403}
     root = wants_root
 
+    if request_id is not None and not valid_request_id(request_id):
+        return {"error": "invalid request_id", "http_status": 400}
     try:
-        workspace = ensure_workspace(workspace_of(config, definition))
+        workspace = ensure_agent(agent_home(config, definition),
+                                 definition)
+        ensure_conversation(workspace, session_id)
     except Exception as error:
-        errors.log_private("ensure_workspace failed", error)
+        errors.log_private("ensure_agent failed", error)
         return {"error": "internal error", "http_status": 500}
-    with _SessionLock(workspace, session_id):
-        return _chat_locked(config, definition, agent_id, session_id,
-                            text, root, attachment, root_token, workspace)
+    token = None
+    if request_id:
+        try:
+            token = _cancellations.register(
+                request_id, {"agent": agent_id, "session": session_id})
+        except ValueError:
+            return {"error": "request_id already in flight",
+                    "http_status": 409}
+    try:
+        with _SessionLock(workspace, session_id, token=token):
+            return _chat_locked(config, definition, agent_id, session_id,
+                                text, root, attachment, root_token,
+                                workspace, token=token,
+                                request_id=request_id)
+    except CancelledError:
+        # Stopped while queued behind another turn on this
+        # session: this turn never started, nothing was written.
+        return {"agent": agent_id, "reply": STOPPED_REPLY,
+                "stopped": True, "tool_events": []}
+    finally:
+        _cancellations.unregister(token)
 
 
 def _chat_locked(config, definition, agent_id, session_id, text, root,
-                 attachment, root_token, workspace):
+                 attachment, root_token, workspace, token=None,
+                 request_id=None):
     # Wrapper: any unexpected exception anywhere in the turn (also
     # before the brain loop, e.g. load_session/build_prompt) becomes
     # a JSON 500, and an attachment that never reached the history
     # is removed instead of orphaned until retention cleanup.
-    state = {"saved": None, "user_persisted": False, "events": []}
+    state = {"saved": None, "user_persisted": False, "events": [],
+             "user_message": None, "layers": None,
+             "assistant_persisted": False, "reply": None}
     try:
         return _chat_turn(config, definition, agent_id, session_id,
                           text, root, attachment, root_token, workspace,
-                          state)
+                          state, token=token, request_id=request_id)
+    except CancelledError:
+        # Clear stopped state in history: the user message (with
+        # its attachment) plus a stopped note, never an orphan
+        # user message and never a half-written reply. A reply
+        # that already landed before the stop stays as it is.
+        if state["assistant_persisted"]:
+            return {"agent": agent_id, "reply": state["reply"],
+                    "layers": state["layers"], "root": root,
+                    "tool_events": state["events"]}
+        try:
+            if not state["user_persisted"] and state["user_message"]:
+                append_session(workspace, session_id,
+                               state["user_message"])
+                state["user_persisted"] = True
+            if state["user_persisted"]:
+                append_session(workspace, session_id, {
+                    "role": "assistant", "content": STOPPED_REPLY})
+            elif state.get("saved") and state["saved"].get("path"):
+                try:
+                    os.remove(state["saved"]["path"])
+                except OSError:
+                    pass
+        except Exception as append_error:
+            errors.log_private("stopped note append failed", append_error)
+        return {"agent": agent_id, "reply": STOPPED_REPLY,
+                "stopped": True, "layers": state["layers"],
+                "root": root, "tool_events": state["events"]}
     except Exception as error:
         errors.log_private("chat turn failed", error)
         saved = state.get("saved")
@@ -216,7 +336,8 @@ def _chat_locked(config, definition, agent_id, session_id, text, root,
 
 
 def _chat_turn(config, definition, agent_id, session_id, text, root,
-               attachment, root_token, workspace, state):
+               attachment, root_token, workspace, state, token=None,
+               request_id=None):
     # Whole-turn deadline from the start, not per round and not
     # only between rounds: attachment, prompt, definitions, brain
     # and every single tool call all draw from the same budget.
@@ -239,6 +360,9 @@ def _chat_turn(config, definition, agent_id, session_id, text, root,
     attach_part = attachments_lib.describe(config, attachment, saved)
     user_content = f"{text}\n{attach_part}".strip() if attach_part else text
     user_message = {"role": "user", "content": user_content}
+    state["user_message"] = user_message
+    if token is not None:
+        token.raise_if_cancelled()
 
     # History in memory first: the user message reaches the session
     # file only after the brain answers once (see module docstring).
@@ -246,6 +370,7 @@ def _chat_turn(config, definition, agent_id, session_id, text, root,
     history = load_session(workspace, session_id)
     built = build_prompt(workspace, history + [user_message],
                          budget_chars=budget)
+    state["layers"] = built["layers"]
     messages = built["messages"]
 
     # Vision: only the current (last) user message gets the image as a
@@ -285,7 +410,19 @@ def _chat_turn(config, definition, agent_id, session_id, text, root,
     if definitions_timeout is None:
         return brain_failed("chat timed out", 504)
     tools, tools_error = tools_client.definitions(
-        config, definition.get("tools", []), timeout=definitions_timeout)
+        config, definition.get("tools", []), timeout=definitions_timeout,
+        token=token)
+    sandbox = conversation_dir(workspace, session_id)
+    sandbox_note = (
+        "This conversation is a closed sandbox. Its folder is "
+        f"{sandbox} (write into its files/ folder, read attached "
+        "files from attachments/ by their full path; relative "
+        "tool paths land in files/, the sandbox root itself is "
+        "not writable). "
+        f"Your own agent workspace is {workspace}/workspace. "
+        "Other conversations are not visible to you; long-term "
+        "memory reaches you only as approved memory.md above.")
+    messages = [{"role": "system", "content": sandbox_note}] + messages
     if tools:
         guidance = {"role": "system", "content": TOOL_GUIDANCE}
         messages = [guidance] + messages
@@ -301,6 +438,8 @@ def _chat_turn(config, definition, agent_id, session_id, text, root,
     reply = ""
 
     for round_no in range(max_rounds):
+        if token is not None:
+            token.raise_if_cancelled()
         last = round_no == max_rounds - 1
         if last and tools and events:
             messages.append({"role": "user", "content":
@@ -319,8 +458,13 @@ def _chat_turn(config, definition, agent_id, session_id, text, root,
         try:
             result = ask_brain(config, definition, messages,
                                [] if last else tools,
-                               timeout=brain_timeout)
+                               timeout=brain_timeout,
+                               request_id=request_id, token=token)
+        except CancelledError:
+            raise
         except Exception as error:
+            if token is not None and token.cancelled:
+                raise CancelledError("request cancelled") from None
             errors.log_private("brain call failed", error)
             status = brain_http_status(error)
             return brain_failed(
@@ -330,6 +474,8 @@ def _chat_turn(config, definition, agent_id, session_id, text, root,
             errors.log_private("brain invalid response",
                                repr(result)[:200])
             return brain_failed("brain returned an invalid response")
+        if result.get("cancelled"):
+            raise CancelledError("request cancelled")
         if result.get("error"):
             errors.log_private("brain returned error", result["error"])
             detail = errors.sanitize(result["error"])
@@ -376,9 +522,19 @@ def _chat_turn(config, definition, agent_id, session_id, text, root,
                 tools_client.DEFAULT_CALL_TIMEOUT, turn_deadline)
             if tool_timeout is None:
                 return brain_failed("chat timed out", 504)
-            output = tools_client.call(
-                config, agent_id, root, name, arguments,
-                root_token=root_token, timeout=tool_timeout)
+            if token is not None:
+                token.raise_if_cancelled()
+            try:
+                output = tools_client.call(
+                    config, agent_id, root, name, arguments,
+                    root_token=root_token, timeout=tool_timeout,
+                    token=token, session_id=session_id)
+            except CancelledError:
+                events.append({"tool": name,
+                               "arguments": _event_arguments(arguments),
+                               "root": bool(root),
+                               "result_head": "[stopped]"})
+                raise
             if not isinstance(output, str):
                 output = str(output)
             # Cap each result here too, not only in the tools
@@ -388,6 +544,8 @@ def _chat_turn(config, definition, agent_id, session_id, text, root,
                            "arguments": _event_arguments(arguments),
                            "root": bool(root),
                            "result_head": output[:200]})
+            if token is not None:
+                token.raise_if_cancelled()
             messages.append({
                 "role": "tool",
                 "tool_call_id": call.get("id", name),
@@ -396,8 +554,12 @@ def _chat_turn(config, definition, agent_id, session_id, text, root,
 
     if not reply.strip():
         reply = FALLBACK_REPLY
+    if token is not None:
+        token.raise_if_cancelled()
     append_session(workspace, session_id,
                    {"role": "assistant", "content": reply})
+    state["assistant_persisted"] = True
+    state["reply"] = reply
     return {"agent": agent_id, "reply": reply, "layers": built["layers"],
             "root": root, "tool_events": events,
             "dropped_messages": built.get("dropped_messages", 0),

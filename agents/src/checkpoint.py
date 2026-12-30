@@ -3,7 +3,7 @@
 The model manager calls POST /checkpoint before it unloads an
 engine hard. Each agent gets checkpoint.json in its own memory
 directory: a snapshot of the agent's definition plus the actual
-contents of SOUL.md, USER.md and memory/MEMORY.md at that moment
+contents of personality.md and memory.md at that moment
 (each capped, truncation marked). Sessions and attachments are
 not copied. The originals already live on disk and an engine
 unload does not delete them; the checkpoint is a point-in-time
@@ -21,9 +21,9 @@ import uuid
 from datetime import datetime, timezone
 
 import errors
-from workspace import workspace_of
+from workspace import agent_home
 
-SNAPSHOT_FILES = ["SOUL.md", "USER.md", os.path.join("memory", "MEMORY.md")]
+SNAPSHOT_FILES = ["personality.md", "memory.md", "agent.json"]
 MAX_SNAPSHOT_CHARS = 1_000_000
 
 
@@ -53,7 +53,7 @@ def _snapshot_file(memory_dir, relative_path):
 
 def _checkpoint_one(registry, definition):
     try:
-        memory_dir = workspace_of(
+        memory_dir = agent_home(
             {"agents_dir": registry.agents_dir}, definition)
     except ValueError as error:
         errors.log_private("checkpoint skipped", error)
@@ -65,7 +65,6 @@ def _checkpoint_one(registry, definition):
         "root": bool(definition.get("root")),
         "root_capable": bool(definition.get("root_capable")),
         "tools": definition.get("tools", []),
-        "model": definition.get("model"),
         "saved_at": datetime.now(timezone.utc).isoformat(),
         "files": {
             relative: _snapshot_file(memory_dir, relative)

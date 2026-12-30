@@ -3,10 +3,13 @@
 The model is only a brain. The agent owns memory and personality,
 and builds the prompt from layers, each with importance and weight:
 
-  1. personality   SOUL.md        weight 100, always, first
-  2. user profile  USER.md        weight 80
-  3. long memory   memory/MEMORY.md  weight 60
-  4. session       current chat   weight 40, last
+  1. personality   personality.md  weight 100, always, first
+  2. long memory   memory.md       weight 60, approved only
+  3. session       current chat    weight 40, last
+
+Rebuilt from disk on every turn. No other conversation, agent
+or engine state enters: a transition (chat, agent, engine)
+starts from exactly these layers plus this chat's history.
 
 The whole prompt fits a character budget (config
 "prompt_budget_chars", roughly 4 chars per token). When it must
@@ -23,9 +26,8 @@ import json
 import os
 
 LAYERS = [
-    ("personality", "SOUL.md", 100),
-    ("user", "USER.md", 80),
-    ("memory", os.path.join("memory", "MEMORY.md"), 60),
+    ("personality", "personality.md", 100),
+    ("memory", "memory.md", 60),
 ]
 
 # ~200k chars is roughly 50k tokens: far under the brain's window,
