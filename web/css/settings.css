@@ -96,7 +96,13 @@
 .hardware-label{font-size:14px;font-weight:500}
 .hardware-value{font-size:14px;color:var(--text-primary)}
 .bar{height:8px;border-radius:9999px;background:rgba(255,255,255,.08);overflow:hidden}
-.bar-fill{height:100%;background:var(--text-primary);border-radius:9999px}
+.bar-fill{height:100%;background:var(--text-primary);border-radius:9999px;transition:width .4s}
+/* ליבות מעבד: מיני-בר לכל ליבה, גובה = עומס */
+.cpu-cores{display:flex;align-items:flex-end;gap:4px;height:28px;margin-top:12px}
+.cpu-cores:empty{display:none}
+.cpu-core{flex:1;min-height:3px;border-radius:3px;background:rgba(255,255,255,.45);transition:height .4s}
+#cpuSub{margin-top:8px}
+#cpuSub:empty{display:none}
 
 /* מנוע ומודלים */
 .segmented{
@@ -132,6 +138,16 @@
 }
 .load-btn:hover{opacity:.9}
 .section-title{font-size:14px;font-weight:500}
+/* פריקת חירום: אדום שקט, כמו מחיקה */
+.emergency-card{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.emergency-btn{
+  padding:0 16px;height:36px;border-radius:9999px;flex-shrink:0;
+  background:rgba(248,113,113,.16);color:var(--red);
+  border:1px solid rgba(248,113,113,.35);
+  font-size:12px;font-weight:600;transition:background .15s;
+}
+.emergency-btn:hover{background:rgba(248,113,113,.28)}
+.emergency-btn:disabled{opacity:.5}
 
 /* תפעול שרת */
 .server-grid{

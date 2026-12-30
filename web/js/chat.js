@@ -1,11 +1,6 @@
 /* שיחה אמיתית: שליחה לאג'נט, צירוף קובץ/תמונה, היסטוריה, שיחה חדשה */
 const MAX_FILE = 2 * 1024 * 1024;
 const TEXT_EXT = /\.(txt|md|json|csv|log|py|js|ts|html|css|xml|ya?ml|ini|toml|sh)$/i;
-function fmtSize(n){
-  if(n >= 1024*1024) return (n/1024/1024).toFixed(1) + ' MB';
-  if(n >= 1024) return Math.round(n/1024) + ' KB';
-  return n + ' B';
-}
 function scrollMessages(){
   const c = document.getElementById('messagesContainer');
   c.scrollTop = c.scrollHeight;
@@ -81,6 +76,10 @@ async function sendMessage() {
   const text = rawText.trim();
   const att = AppState.attachment;
   if ((!text && !att) || AppState.sending) return;
+  if (!AppState.agent) {
+    showToast('האג׳נט עוד לא נטען מהשרת, נסה שוב בעוד רגע');
+    return;
+  }
   AppState.sending = true;
   input.value = '';
   clearAttachment();
@@ -124,31 +123,54 @@ async function sendMessage() {
     AppState.sending = false;
   }
 }
-/* היסטוריה אמיתית מה-sessions של האג'נט */
+/* היסטוריה אמיתית מה-sessions של האג'נט, עם חיפוש בכותרת ובתוכן */
+let historyQuery = '';
+let historySearchTimer = null;
+function onChatSearch(value) {
+  historyQuery = value.trim();
+  clearTimeout(historySearchTimer);
+  historySearchTimer = setTimeout(loadHistory, 250);
+}
 async function loadHistory(){
+  if (!AppState.agent) return;
   try {
-    const data = await apiGet('/api/sessions?agent=' + encodeURIComponent(AppState.agent));
+    const q = historyQuery ? '&q=' + encodeURIComponent(historyQuery) : '';
+    const data = await apiGet('/api/sessions?agent=' +
+      encodeURIComponent(AppState.agent) + q);
     const box = document.getElementById('chatHistory');
     box.innerHTML = '<div class="chat-history-label">היסטוריה</div>';
-    (data.sessions || []).slice(0, 30).forEach(s => {
+    const sessions = (data.sessions || []).slice(0, 30);
+    if (!sessions.length) {
+      const empty = document.createElement('div');
+      empty.className = 'chat-history-empty';
+      empty.textContent = historyQuery ? 'לא נמצאו שיחות' : 'אין שיחות עדיין';
+      box.appendChild(empty);
+    }
+    sessions.forEach(s => {
       const b = document.createElement('button');
       b.className = 'chat-item' + (s.id === AppState.session ? ' active' : '');
       b.textContent = s.title || s.id;
-      b.title = 'לחיצה ארוכה למחיקה';
+      b.title = 'לחיצה ארוכה לשינוי שם או מחיקה';
       attachLongPress(b, s);
       box.appendChild(b);
     });
-  } catch (e) { /* היסטוריה לא זמינה, השיחה ממשיכה */ }
+  } catch (e) {
+    /* לא משאירים היסטוריה של אג'נט קודם על המסך בכשל */
+    const box = document.getElementById('chatHistory');
+    box.innerHTML = '<div class="chat-history-label">היסטוריה</div>' +
+      '<div class="chat-history-empty">ההיסטוריה לא זמינה כרגע</div>';
+  }
 }
 async function selectChat(el, sessionId) {
   document.querySelectorAll('.chat-item').forEach(b => b.classList.remove('active'));
   if (el) el.classList.add('active');
   if (isMobile()) toggleSidebar(false);
   if (!sessionId) return;
-  AppState.session = sessionId;
   try {
     const data = await apiGet('/api/session?agent=' + encodeURIComponent(AppState.agent) +
                               '&session=' + encodeURIComponent(sessionId));
+    /* עוברים session רק אחרי טעינה מוצלחת, לא על שיחה שנכשלה */
+    AppState.session = sessionId;
     const c = document.getElementById('messagesContainer');
     c.innerHTML = '';
     (data.messages || []).forEach(m => {
@@ -156,10 +178,10 @@ async function selectChat(el, sessionId) {
       else if (m.role === 'assistant') addAgentMessage(m.content);
     });
     if (!c.children.length) c.innerHTML = '<div class="empty-chat">שיחה ריקה.</div>';
-  } catch (e) { showToast('טעינת השיחה נכשלה'); }
+  } catch (e) { showToast('טעינת השיחה נכשלה'); loadHistory(); }
 }
 
-/* לחיצה ארוכה על שיחה בהיסטוריה: אישור מחיקה, נמחק גם מהדיסק */
+/* לחיצה ארוכה על שיחה: שינוי שם או מחיקה, שניהם על הדיסק */
 let pendingDelete = null;
 function attachLongPress(el, session) {
   let timer = null, longPressed = false, startX = 0, startY = 0;
@@ -189,8 +211,25 @@ function attachLongPress(el, session) {
 function openDeleteConfirm(session) {
   pendingDelete = session;
   document.getElementById('deleteChatTitle').textContent = session.title || session.id;
+  document.getElementById('renameChatInput').value = session.title || '';
   document.getElementById('deleteBackdrop').classList.remove('hidden');
   document.getElementById('deleteSheet').classList.remove('hidden');
+}
+async function confirmRenameChat() {
+  if (!pendingDelete) return;
+  const session = pendingDelete;
+  const title = document.getElementById('renameChatInput').value.trim();
+  closeDeleteConfirm();
+  try {
+    const data = await apiPost('/api/session/rename',
+      {agent: AppState.agent, session: session.id, title});
+    if (data.renamed) {
+      showToast(title ? 'שם השיחה עודכן' : 'השם אופס לכותרת המקורית');
+      loadHistory();
+    } else {
+      showToast('שינוי השם נכשל: ' + (data.error || 'שגיאה'));
+    }
+  } catch (e) { showToast('שינוי השם נכשל, החיבור לשרת נכשל'); }
 }
 function closeDeleteConfirm() {
   pendingDelete = null;

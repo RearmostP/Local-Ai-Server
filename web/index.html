@@ -46,6 +46,12 @@
       </button>
     </div>
 
+    <!-- Search chats by title or content -->
+    <div class="chat-search">
+      <input id="chatSearch" type="search" placeholder="חיפוש שיחות…"
+        autocomplete="off" oninput="onChatSearch(this.value)" />
+    </div>
+
     <!-- Chat History List -->
     <div class="chat-history" id="chatHistory"><div class="chat-history-label">היסטוריה</div></div>
 
@@ -255,6 +261,8 @@
               <div class="bar">
                 <div class="bar-fill" id="cpuBar" style="width:0%"></div>
               </div>
+              <div class="cpu-cores" id="cpuCores"></div>
+              <div class="row-sub mono" id="cpuSub"></div>
             </div>
 
             <div class="hardware-card">
@@ -265,6 +273,16 @@
               <div class="bar">
                 <div class="bar-fill" id="ramBar" style="width:0%"></div>
               </div>
+            </div>
+
+            <div class="hardware-card emergency-card">
+              <div>
+                <div class="section-title">פריקת חירום</div>
+                <div class="row-sub">מוריד את כל המנועים והמודלים מ־VRAM ו־RAM</div>
+              </div>
+              <button id="emergencyBtn" onclick="openEmergencyConfirm()" class="emergency-btn">
+                פריקת חירום
+              </button>
             </div>
           </div>
         </div>
@@ -293,6 +311,7 @@
             <div class="models-head">מודלים זמינים לטעינה</div>
             <div id="modelList"></div>
           </div>
+
         </div>
 
         <!-- SUB-VIEW: SERVER CONTROL -->
@@ -331,25 +350,40 @@
     </div>
   </div>
 
-  <!-- Delete Chat Confirm (long press in history) -->
+  <!-- Chat actions (long press in history): rename or delete -->
   <div id="deleteBackdrop" class="delete-backdrop hidden" onclick="closeDeleteConfirm()"></div>
   <div id="deleteSheet" class="delete-sheet hidden">
-    <div class="delete-title">למחוק את השיחה?</div>
+    <div class="delete-title">שיחה</div>
     <div id="deleteChatTitle" class="delete-sub"></div>
+    <input id="renameChatInput" class="rename-input" type="text" maxlength="80"
+      placeholder="שם חדש לשיחה" autocomplete="off"
+      onkeydown="if(event.key==='Enter') confirmRenameChat()" />
+    <button id="renameConfirmBtn" class="rename-confirm" onclick="confirmRenameChat()">שמור שם</button>
     <button id="deleteConfirmBtn" class="delete-confirm" onclick="confirmDeleteChat()">מחק שיחה</button>
     <button class="delete-cancel" onclick="closeDeleteConfirm()">ביטול</button>
+  </div>
+
+  <!-- Emergency Unload Confirm -->
+  <div id="emergencyBackdrop" class="delete-backdrop hidden" onclick="closeEmergencyConfirm()"></div>
+  <div id="emergencySheet" class="delete-sheet hidden">
+    <div class="delete-title">פריקת חירום?</div>
+    <div class="delete-sub">כל המנועים והמודלים ירדו מ־VRAM ו־RAM</div>
+    <button id="emergencyConfirmBtn" class="delete-confirm" onclick="confirmEmergencyUnload()">פרוק הכול</button>
+    <button class="delete-cancel" onclick="closeEmergencyConfirm()">ביטול</button>
   </div>
 
   <!-- Toast Notification -->
   <div id="toast" class="toast"></div>
   <script src="js/state.js"></script>
   <script src="js/api.js"></script>
+  <script src="js/util.js"></script>
   <script src="js/vendor/highlight.min.js"></script>
   <script src="js/markdown.js"></script>
   <script src="js/toast.js"></script>
   <script src="js/sidebar.js"></script>
   <script src="js/chat.js"></script>
   <script src="js/settings.js"></script>
+  <script src="js/engines.js"></script>
   <script src="js/main.js"></script>
 </body>
 </html>
