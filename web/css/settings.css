@@ -1,0 +1,160 @@
+/* הגדרות: כל רכיב בחלון נפרד, בלי עומס */
+.settings-overlay{
+  position:fixed;inset:0;z-index:50;background:var(--oled);
+  display:none;flex-direction:column;
+}
+.settings-overlay.open{display:flex}
+.settings-header{
+  height:64px;padding:0 16px;flex-shrink:0;
+  display:flex;align-items:center;justify-content:space-between;
+  border-bottom:1px solid rgba(255,255,255,.06);
+}
+.header-btn{
+  width:40px;height:40px;border-radius:9999px;background:var(--surface);
+  display:flex;align-items:center;justify-content:center;
+  color:var(--text-primary);transition:background .15s,color .15s;
+}
+.header-btn:hover{background:var(--surface-hover)}
+.header-btn.muted{color:var(--text-secondary)}
+.header-btn.muted:hover{color:var(--text-primary)}
+.settings-title{font-size:16px;font-weight:600;letter-spacing:-.01em;margin:0}
+.settings-body{flex:1;overflow-y:auto;padding:24px 16px}
+.settings-inner{max-width:512px;margin:0 auto}
+.settings-view{transition:opacity .2s,transform .2s}
+.settings-view>*{margin-bottom:20px}
+.settings-view>*:last-child{margin-bottom:0}
+.settings-view.tight>*{margin-bottom:16px}
+.settings-view.tight>*:last-child{margin-bottom:0}
+
+/* קבוצת שורות וכרטיסים */
+.group{
+  background:var(--surface);border-radius:22px;overflow:hidden;
+  border:1px solid rgba(255,255,255,.06);
+}
+.group.divided>*+*{border-top:1px solid rgba(255,255,255,.06)}
+.card{
+  background:var(--surface);border-radius:22px;padding:20px;
+  border:1px solid rgba(255,255,255,.06);
+}
+.card>*{margin-bottom:16px}
+.card>*:last-child{margin-bottom:0}
+.card.compact>*{margin-bottom:12px}
+.card.compact>*:last-child{margin-bottom:0}
+
+.menu-row{
+  width:100%;padding:14px 16px;display:flex;align-items:center;justify-content:space-between;
+  transition:background .15s;text-align:right;
+}
+.menu-row.tall{padding:16px}
+.menu-row:hover{background:rgba(255,255,255,.04)}
+.menu-row-main{display:flex;align-items:center;gap:14px;min-width:0}
+.menu-row-end{display:flex;align-items:center;gap:8px;flex-shrink:0}
+.icon-circle{
+  width:36px;height:36px;border-radius:9999px;flex-shrink:0;
+  background:rgba(255,255,255,.07);
+  display:flex;align-items:center;justify-content:center;color:var(--text-primary);
+}
+.row-title{font-size:15px;font-weight:500}
+.row-title.plain{font-weight:400}
+.row-sub{font-size:12px;color:var(--text-secondary)}
+.row-sub.mono{font-size:12px}
+.status-dot{width:8px;height:8px;border-radius:9999px;background:var(--emerald);flex-shrink:0}
+.engine-name{font-size:12px;color:var(--text-secondary)}
+
+/* חיבור */
+.status-row{display:flex;align-items:center;justify-content:space-between}
+.status-label{font-size:14px;color:var(--text-secondary)}
+.status-badge{
+  display:inline-flex;align-items:center;gap:8px;
+  padding:4px 12px;border-radius:9999px;
+  background:rgba(16,185,129,.1);color:var(--emerald);
+  font-size:12px;font-weight:500;
+}
+.status-badge .status-dot{width:6px;height:6px}
+.field label{display:block;font-size:12px;color:var(--text-secondary);margin-bottom:6px}
+.field input{
+  width:100%;height:44px;padding:0 16px;border-radius:12px;
+  background:var(--oled);border:1px solid rgba(255,255,255,.1);
+  font-size:14px;color:var(--text-primary);outline:none;transition:border-color .15s;
+}
+.field input:focus{border-color:rgba(255,255,255,.3)}
+.field input::placeholder{color:rgba(142,142,147,.4)}
+.primary-btn{
+  width:100%;height:44px;border-radius:9999px;
+  background:var(--text-primary);color:var(--oled);
+  font-weight:500;font-size:14px;transition:opacity .15s;
+}
+.primary-btn:hover{opacity:.9}
+
+/* מוניטור חומרה */
+.hardware-grid{display:grid;grid-template-columns:1fr;gap:14px}
+.hardware-card{
+  background:var(--surface);border-radius:22px;padding:20px;
+  border:1px solid rgba(255,255,255,.06);
+}
+.hardware-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:12px}
+.hardware-label{font-size:14px;font-weight:500}
+.hardware-value{font-size:14px;color:var(--text-primary)}
+.bar{height:8px;border-radius:9999px;background:rgba(255,255,255,.08);overflow:hidden}
+.bar-fill{height:100%;background:var(--text-primary);border-radius:9999px}
+
+/* מנוע ומודלים */
+.segmented{
+  display:grid;grid-template-columns:1fr 1fr;gap:8px;padding:4px;
+  border-radius:9999px;background:var(--oled);border:1px solid rgba(255,255,255,.06);
+}
+.segmented button{
+  height:40px;border-radius:9999px;font-size:14px;font-weight:500;
+  color:var(--text-secondary);transition:background .15s,color .15s;
+}
+.segmented button:hover{color:var(--text-primary)}
+.segmented button.active{background:var(--text-primary);color:var(--oled)}
+.loaded-row{display:flex;align-items:center;justify-content:space-between;gap:12px}
+.loaded-label{font-size:12px;color:var(--text-secondary)}
+.loaded-name{font-size:14px;font-weight:500;margin-top:4px}
+.unload-btn{
+  padding:0 16px;height:36px;border-radius:9999px;flex-shrink:0;
+  border:1px solid rgba(255,255,255,.15);font-size:12px;font-weight:500;transition:background .15s;
+}
+.unload-btn:hover{background:rgba(255,255,255,.08)}
+.models-head{padding:12px 20px;font-size:12px;color:var(--text-secondary)}
+.model-row{
+  padding:14px 20px;display:flex;align-items:center;justify-content:space-between;gap:8px;
+}
+.model-name{
+  font-size:12px;color:var(--text-primary);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.load-btn{
+  padding:0 16px;height:32px;border-radius:9999px;flex-shrink:0;
+  background:var(--text-primary);color:var(--oled);
+  font-size:12px;font-weight:500;transition:opacity .15s;
+}
+.load-btn:hover{opacity:.9}
+.section-title{font-size:14px;font-weight:500}
+
+/* תפעול שרת */
+.server-grid{
+  background:var(--surface);border-radius:22px;padding:16px;
+  border:1px solid rgba(255,255,255,.06);
+  display:grid;grid-template-columns:1fr 1fr;gap:12px;
+}
+.server-tile{
+  height:96px;border-radius:16px;
+  background:rgba(255,255,255,.05);border:1px solid rgba(255,255,255,.06);
+  display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;
+  font-size:14px;font-weight:500;transition:background .15s;
+}
+.server-tile:hover{background:rgba(255,255,255,.1)}
+.server-tile svg{width:24px;height:24px}
+.server-tile .green{color:var(--emerald)}
+.server-tile .amber{color:#fbbf24}
+.server-tile.danger{background:rgba(239,68,68,.1);border-color:rgba(239,68,68,.2);color:var(--red)}
+.server-tile.danger:hover{background:rgba(239,68,68,.2)}
+
+/* אג'נטים: חלון ריק לעתיד */
+.agents-empty{
+  height:256px;border-radius:22px;border:1px dashed rgba(255,255,255,.1);
+  display:flex;flex-direction:column;align-items:center;justify-content:center;
+  text-align:center;padding:0 24px;color:var(--text-secondary);font-size:14px;
+}
