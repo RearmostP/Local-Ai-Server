@@ -157,8 +157,18 @@ def is_up(name, definitions):
         return False
 
 
+def _unique_names(names):
+    """Non-empty names, de-duplicated, order preserved."""
+    seen, unique = set(), []
+    for name in names:
+        if name and name not in seen:
+            seen.add(name)
+            unique.append(name)
+    return unique
+
+
 def _probe_basalt(definitions):
-    """Resident model from /v1/models status, not just port open."""
+    """Resident models from /v1/models status, not just port open."""
     url = definitions["basalt"]["url"].rstrip("/")
     data = get_json(url + "/v1/models")
     if data is None:
@@ -167,34 +177,46 @@ def _probe_basalt(definitions):
         models = [os.path.basename(p)[:-len(".basalt")]
                   for p in sorted(glob.glob(
                       os.path.join(weights, "*.basalt")))]
-        return False, None, models
-    models, resident = [], None
+        return False, None, models, []
+    models, loaded = [], []
     for item in data.get("data", []):
         models.append(item.get("id"))
         status = (item.get("status") or {}).get("value")
         if status == "loaded" and not item.get("asleep"):
-            resident = item.get("id")
-    return True, resident, [m for m in models if m]
+            loaded.append(item.get("id"))
+    loaded = _unique_names(loaded)
+    return True, (loaded[0] if loaded else None), \
+        [m for m in models if m], loaded
 
 
 def _probe_ollama(definitions):
-    """Resident model from /api/ps, available from /api/tags."""
+    """Resident models from /api/ps, available from /api/tags.
+
+    Ollama can keep several models resident at once; report all
+    of them, not only the first /api/ps entry.
+    """
     url = definitions["ollama"]["url"].rstrip("/")
     tags = get_json(url + "/api/tags")
     if tags is None:
-        return False, None, []
+        return False, None, [], []
     models = [m.get("name") for m in tags.get("models", [])]
     ps = get_json(url + "/api/ps") or {}
-    running = [m.get("name") for m in ps.get("models", [])]
-    return True, (running[0] if running else None), \
-        [m for m in models if m]
+    loaded = _unique_names(
+        m.get("name") for m in ps.get("models", []))
+    return True, (loaded[0] if loaded else None), \
+        [m for m in models if m], loaded
 
 
 def probe(name, definitions):
-    """Return (up, resident_model, available_models)."""
+    """Return (up, resident_model, available_models, loaded_models).
+
+    resident_model is loaded_models[0] (or None), kept for the
+    callers that only need "the" model; loaded_models is the
+    full resident list status reports.
+    """
     if name == "basalt":
         return _probe_basalt(definitions)
     if name == "ollama":
         return _probe_ollama(definitions)
     # ComfyUI has no resident-model notion here; up is loaded.
-    return is_up(name, definitions), None, []
+    return is_up(name, definitions), None, [], []

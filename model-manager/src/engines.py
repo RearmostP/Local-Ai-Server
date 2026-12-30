@@ -16,7 +16,9 @@ not merely that a wrapper process answers on its port. Basalt's
 wrapper can stay up after its model was unloaded, and Ollama
 serve runs happily with no model in VRAM; both used to report
 "loaded" and the settings screen showed a model that was not
-there. Each engine is probed for its resident model and its
+there. Each engine is probed for its resident models (Ollama
+can keep several; status reports all of them as loaded_models,
+with model = the first for compatibility) and its
 available models, and the last known available list is cached
 so it does not vanish when the engine is stopped.
 
@@ -71,7 +73,8 @@ class Engines(StartMixin, StopMixin):
         self.definitions = config["engines"]
         self.state = {
             name: {"state": "off", "proc": None, "up": False,
-                   "model": None, "models": [], "local_only": None}
+                   "model": None, "models": [], "loaded_models": [],
+                   "local_only": None}
             for name in self.definitions
         }
         self.lock = threading.RLock()  # one start operation at a time
@@ -189,11 +192,12 @@ class Engines(StartMixin, StopMixin):
         return up
 
     def probe(self, name):
-        """Return (up, resident_model, available_models)."""
-        up, resident, models = probes.probe(name, self.definitions)
+        """Return (up, resident, available, loaded_models)."""
+        up, resident, models, loaded = probes.probe(
+            name, self.definitions)
         with self._is_up_lock:
             self._is_up_cache[name] = (time.monotonic(), up)
-        return up, resident, models
+        return up, resident, models, loaded
 
     def _local_only(self, name):
         """True/False, fail closed: unverifiable counts as exposed."""
@@ -252,9 +256,10 @@ class Engines(StartMixin, StopMixin):
         proc = entry.get("proc")
         if proc is not None and proc.poll() is not None:
             entry["proc"] = None
-        up, resident, models = self.probe(name)
+        up, resident, models, loaded = self.probe(name)
         entry["up"] = up
         entry["model"] = resident
+        entry["loaded_models"] = list(loaded)
         if models:
             entry["models"] = models
         # Socket truth on every refresh, not only after a start
@@ -301,6 +306,8 @@ class Engines(StartMixin, StopMixin):
         return {
             name: {"state": s["state"], "up": s["up"],
                    "model": s["model"], "models": s["models"],
+                   "loaded_models": list(s.get("loaded_models")
+                                         or []),
                    "local_only": s.get("local_only"),
                    "disabled": bool(
                        self.definitions[name].get("disabled")),
