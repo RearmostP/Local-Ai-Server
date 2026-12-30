@@ -18,6 +18,21 @@ import json
 import os
 
 
+def workspace_of(config, definition):
+    """The agent's workspace dir: its memory_dir, else agents_dir/<id>.
+
+    Raises ValueError when neither is configured, instead of
+    building a path out of None and failing somewhere stranger.
+    """
+    if definition.get("memory_dir"):
+        return definition["memory_dir"]
+    agents_dir = (config or {}).get("agents_dir")
+    if not agents_dir:
+        raise ValueError(
+            f"agent {definition.get('id')}: no memory_dir/agents_dir")
+    return os.path.join(agents_dir, definition["id"])
+
+
 def safe_session_id(session_id):
     """Return the id if it is safe as a file name, else raise."""
     value = str(session_id)
@@ -81,6 +96,14 @@ def load_session(workspace, session_id):
 
 def append_session(workspace, session_id, message):
     path = _session_path(workspace, session_id)
-    ensure_workspace(workspace)
-    with open(path, "a", encoding="utf-8") as f:
-        f.write(json.dumps(message, ensure_ascii=False) + "\n")
+    line = json.dumps(message, ensure_ascii=False) + "\n"
+    try:
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(line)
+    except FileNotFoundError:
+        # First append into a fresh workspace (or sessions/ was
+        # removed): create the layout once and retry, instead of
+        # ensure_workspace's makedirs/exists on every append.
+        ensure_workspace(workspace)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(line)

@@ -1,0 +1,80 @@
+{
+  "ports": {
+    "model-manager": 18110,
+    "agents": 18111,
+    "web": 18112,
+    "tools": 18113
+  },
+  "paths": {
+    "workspace": "workspace",
+    "agents_home": "workspace/agents",
+    "conversations": "workspace/conversations",
+    "data": "data",
+    "logs": "logs",
+    "models": "models"
+  },
+  "default_agent": "adam",
+  "agents": [
+    {
+      "id": "adam",
+      "name": "אדם",
+      "root": false,
+      "root_capable": true,
+      "tools": [
+        "read_file",
+        "write_file",
+        "edit_file",
+        "list_dir",
+        "exec",
+        "web_search",
+        "web_fetch"
+      ],
+      "model": "basalt-qwen4"
+    }
+  ],
+  "tools": {
+    "allowed_dirs": [
+      "workspace"
+    ],
+    "tool_levels": {
+      "read_file": "always",
+      "list_dir": "always",
+      "web_search": "always",
+      "web_fetch": "always",
+      "write_file": "allowed_dir",
+      "edit_file": "allowed_dir",
+      "exec": "allowed_dir"
+    },
+    "result_limit_chars": 14000,
+    "exec_timeout_seconds": 60,
+    "exec_timeout_max_seconds": 300,
+    "exec_sandbox": true,
+    "exec_output_limit_bytes": 262144,
+    "edit_max_bytes": 5242880,
+    "web_search_max_bytes": 2000000,
+    "web_fetch_max_bytes": 3000000,
+    "web_timeout_seconds": 25,
+    "web_max_redirects": 5,
+    "web_search_attempts": 5,
+    "web_search_max_results": 8
+  },
+  "agents_service": {
+    "max_tool_rounds": 12,
+    "prompt_budget_chars": 200000,
+    "chat_timeout_seconds": 900,
+    "tool_result_max_chars": 14000,
+    "attachment_retention_days": 30,
+    "attachment_max_files": 200
+  },
+  "web": {
+    "hardware_monitor": true,
+    "chat_proxy_timeout_seconds": 960,
+    "engine_start_timeout_seconds": 1800
+  },
+  "tailnet": {
+    "enabled": true,
+    "hostname": "private-ai",
+    "listen_port": 443,
+    "https": true
+  }
+}
