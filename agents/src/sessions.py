@@ -16,6 +16,14 @@ first user message, and an unchanged file is not opened again.
 Content is read only when a search query is present, streamed
 line by line with an early exit on the first match, never loaded
 whole just to build a haystack string.
+
+Every conversation folder is listed, even one with no user
+message yet or no chat.jsonl at all (hand-edited, or a turn that
+failed before anything was written): otherwise such a sandbox
+would be invisible in the interface and impossible to delete
+from there. Its title falls back to the first assistant message,
+then to a placeholder. Default and renamed titles share one cap,
+MAX_TITLE_CHARS.
 """
 import json
 import os
@@ -39,6 +47,7 @@ def _safe_id(value):
 
 MAX_TITLE_CHARS = 80
 MAX_SEARCH_CHARS = 100
+EMPTY_SESSION_TITLE = "(שיחה ללא הודעות)"
 
 # folder -> {session_id: (session_key, meta_key, title, renamed)}
 # where a key is (mtime_ns, size) or None when the file is absent.
@@ -80,14 +89,20 @@ def clean_title(value):
 
 
 def _title_from_content(content):
-    return str(content).strip().split("\n")[0][:60]
+    # Same cap and cleanup as a renamed title (clean_title), so
+    # default and custom titles are one consistent length.
+    return clean_title(str(content).strip().split("\n")[0])
 
 
 def _default_title(messages):
+    assistant_title = ""
     for message in messages:
         if message.get("role") == "user" and message.get("content"):
             return _title_from_content(message["content"])
-    return ""
+        if not assistant_title and message.get("role") == "assistant" \
+                and message.get("content"):
+            assistant_title = _title_from_content(message["content"])
+    return assistant_title
 
 
 def _iter_messages(path):
@@ -120,11 +135,22 @@ def _iter_messages(path):
 
 
 def _first_user_title(path):
-    """Default title without reading past the first user message."""
+    """Default title without reading past the first user message.
+
+    A conversation with no user message (assistant-only, or
+    hand-edited) falls back to its first assistant message, so
+    it still lists with a meaningful title; the placeholder in
+    list_sessions covers the fully empty case. Only the no-user
+    path streams to end of file, and the title index caches it.
+    """
+    assistant_title = ""
     for message in _iter_messages(path):
         if message["role"] == "user" and message["content"]:
             return _title_from_content(message["content"])
-    return ""
+        if not assistant_title and message["role"] == "assistant" \
+                and message["content"]:
+            assistant_title = _title_from_content(message["content"])
+    return assistant_title
 
 
 def _content_matches(path, needle):
@@ -143,7 +169,8 @@ def _title_for(folder, session_id, session_key, meta_key):
     if cached and cached[0] == session_key and cached[1] == meta_key:
         return cached[2], cached[3]
     custom = _custom_title(folder, session_id) if meta_key else ""
-    title = custom or _first_user_title(_chat_path(folder, session_id))
+    title = custom or _first_user_title(
+        _chat_path(folder, session_id)) or EMPTY_SESSION_TITLE
     renamed = bool(custom)
     with _title_index_lock:
         _title_index.setdefault(folder, {})[session_id] = (
@@ -190,22 +217,28 @@ def list_sessions(config, registry, agent_id, query=""):
         if not _safe_id(session_id):
             continue
         chat_file = _chat_path(folder, session_id)
+        # No chat.jsonl (or no user message in it) still lists:
+        # the folder exists, so the interface must be able to
+        # show and delete it. mtime then comes from the folder.
         try:
             stat = os.stat(chat_file)
+            session_key = (stat.st_mtime_ns, stat.st_size)
+            mtime = stat.st_mtime
         except OSError:
-            continue  # sandbox without a chat yet, or vanished
+            session_key = None
+            try:
+                mtime = entry.stat().st_mtime
+            except OSError:
+                continue  # vanished mid-listing
         present.add(session_id)
-        session_key = (stat.st_mtime_ns, stat.st_size)
         meta_key = _stat_key(_meta_path(folder, session_id))
         title, renamed = _title_for(
             folder, session_id, session_key, meta_key)
-        if not title:
-            continue
         if needle and needle not in title.casefold() and \
                 not _content_matches(chat_file, needle):
             continue
         sessions.append({"id": session_id, "title": title,
-                         "renamed": renamed, "mtime": stat.st_mtime})
+                         "renamed": renamed, "mtime": mtime})
     # Prune index entries whose session file is gone.
     with _title_index_lock:
         cached = _title_index.get(folder, {})
@@ -235,7 +268,9 @@ def rename_session(config, registry, agent_id, session_id, title):
     sandbox = conversation_dir(home, safe)
     session_path = os.path.join(sandbox, "chat.jsonl")
     meta_path = os.path.join(sandbox, "meta.json")
-    if not os.path.isfile(session_path):
+    # A listed conversation may have no chat.jsonl yet; renaming
+    # it (meta.json in its folder) still works.
+    if not os.path.isdir(sandbox):
         return {"error": "session not found", "http_status": 404}
     cleaned = clean_title(title)
     try:
@@ -265,7 +300,8 @@ def rename_session(config, registry, agent_id, session_id, title):
     # message instead of loading the whole session again.
     errors.log_info(f"renamed session {agent_id}/{safe}")
     return {"renamed": True, "session": safe,
-            "title": cleaned or _first_user_title(session_path)}
+            "title": cleaned or _first_user_title(session_path)
+            or EMPTY_SESSION_TITLE}
 
 
 def delete_session(config, registry, agent_id, session_id):

@@ -1,7 +1,10 @@
 """Agent hierarchy on disk, one closed tree per agent.
 
   agents/<id>/
-    agent.json        id, name, root_capable (permissions)
+    agent.json        id, name, root_capable, tool_profile,
+                      read_scope (permissions; a key here wins
+                      over the config/system.json seed, a missing
+                      key falls back to it -- see registry.py)
     personality.md    who this agent is, its role instructions
     memory.md         long-term memory, approved by David only
     conversations/<session>/
@@ -93,6 +96,9 @@ def ensure_agent(home, definition=None):
             "id": definition["id"],
             "name": definition.get("name", definition["id"]),
             "root_capable": bool(definition.get("root_capable")),
+            "tool_profile": definition.get("tool_profile",
+                                           "standard"),
+            "read_scope": definition.get("read_scope", "sandbox"),
         }
         with open(meta_path, "w", encoding="utf-8") as f:
             json.dump(meta, f, ensure_ascii=False, indent=2)
@@ -102,8 +108,14 @@ def ensure_agent(home, definition=None):
 
 def ensure_conversation(home, session_id):
     folder = conversation_dir(home, session_id)
-    os.makedirs(os.path.join(folder, "attachments"), exist_ok=True)
-    os.makedirs(os.path.join(folder, "files"), exist_ok=True)
+    attachments = os.path.join(folder, "attachments")
+    files = os.path.join(folder, "files")
+    # Fast path: both exist (the normal case after the first
+    # turn), skip the makedirs syscalls.
+    if os.path.isdir(attachments) and os.path.isdir(files):
+        return folder
+    os.makedirs(attachments, exist_ok=True)
+    os.makedirs(files, exist_ok=True)
     return folder
 
 
@@ -145,7 +157,16 @@ def load_session(home, session_id):
 
 
 def append_session(home, session_id, message):
-    ensure_conversation(home, session_id)
+    # Fast path first: the conversation folder normally exists
+    # (chat() ensured it), so appends do not pay ensure_conversation
+    # on every message. Only a missing folder creates it, then
+    # the append retries once.
     path = chat_path(home, session_id)
-    with open(path, "a", encoding="utf-8") as f:
-        f.write(json.dumps(message, ensure_ascii=False) + "\n")
+    line = json.dumps(message, ensure_ascii=False) + "\n"
+    try:
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(line)
+    except FileNotFoundError:
+        ensure_conversation(home, session_id)
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(line)

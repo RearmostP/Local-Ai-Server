@@ -9,7 +9,8 @@ POST /chat/stop      {agent, session, request_id} stop that turn
 POST /session/delete delete one session
 POST /session/rename {agent, session, title} rename (empty title clears)
 POST /checkpoint     save every agent's memory now
-POST /agents/create  {id, name, personality, root_capable} new agent
+POST /agents/create  {id, name, personality, root_capable,
+                      tool_profile, read_scope} new agent
 POST /memory/propose {agent, session} brain summary, writes nothing
 POST /memory/approve {agent, session, proposal} append to memory.md
 POST /context/reset  {agent, session, reason} clear model memory
@@ -183,7 +184,9 @@ def make_handler(config, registry):
                 definition, error = registry.create(
                     request.get("id", ""), request.get("name", ""),
                     request.get("personality", ""),
-                    request.get("root_capable", False))
+                    request.get("root_capable", False),
+                    request.get("tool_profile", "standard"),
+                    request.get("read_scope", "sandbox"))
                 if error:
                     self.send_json({"error": error[0]}, error[1])
                 else:
@@ -191,6 +194,8 @@ def make_handler(config, registry):
                         "id": definition["id"],
                         "name": definition.get("name"),
                         "root_capable": definition["root_capable"],
+                        "tool_profile": definition["tool_profile"],
+                        "read_scope": definition["read_scope"],
                         "tools": definition["tools"]}}, 201)
             elif path == "/memory/propose":
                 self.send_result(memory_lib.propose(
