@@ -8,9 +8,32 @@
 
 Durable state is plain Markdown the owner can read and take
 anywhere, no database and no subscription.
+
+Session ids are validated here, at the path-building layer, with
+the same safe rule sessions.py uses: letters, digits, "-" and "_"
+only. Anything else ("/", "..", spaces, empty) is rejected, never
+silently rewritten, so a chat can never write outside sessions/.
 """
 import json
 import os
+
+
+def safe_session_id(session_id):
+    """Return the id if it is safe as a file name, else raise."""
+    value = str(session_id)
+    safe = "".join(c for c in value if c.isalnum() or c in "-_")
+    if not safe or safe != value:
+        raise ValueError(f"invalid session id: {session_id!r}")
+    return safe
+
+
+def _session_path(workspace, session_id):
+    safe = safe_session_id(session_id)
+    folder = os.path.realpath(os.path.join(workspace, "sessions"))
+    path = os.path.realpath(os.path.join(folder, safe + ".jsonl"))
+    if os.path.dirname(path) != folder:
+        raise ValueError(f"invalid session id: {session_id!r}")
+    return path
 
 
 def ensure_workspace(workspace):
@@ -25,20 +48,39 @@ def ensure_workspace(workspace):
 
 
 def load_session(workspace, session_id):
-    path = os.path.join(workspace, "sessions", f"{session_id}.jsonl")
+    """Read a session, skipping corrupt lines instead of dying.
+
+    A torn last line (crash mid-append) or a hand-edited file must
+    not kill the whole chat: bad JSON, non-object lines and lines
+    without a role are skipped, non-string content is coerced.
+    """
+    path = _session_path(workspace, session_id)
     messages = []
     try:
         with open(path, encoding="utf-8") as f:
-            for line in f:
-                if line.strip():
-                    messages.append(json.loads(line))
+            lines = f.readlines()
     except OSError:
-        pass
+        return messages
+    for line in lines:
+        if not line.strip():
+            continue
+        try:
+            message = json.loads(line)
+        except (json.JSONDecodeError, ValueError):
+            continue
+        if not isinstance(message, dict) or not message.get("role"):
+            continue
+        content = message.get("content", "")
+        if content is None:
+            content = ""
+        elif not isinstance(content, str):
+            content = json.dumps(content, ensure_ascii=False)
+        messages.append({"role": str(message["role"]), "content": content})
     return messages
 
 
 def append_session(workspace, session_id, message):
+    path = _session_path(workspace, session_id)
     ensure_workspace(workspace)
-    path = os.path.join(workspace, "sessions", f"{session_id}.jsonl")
     with open(path, "a", encoding="utf-8") as f:
         f.write(json.dumps(message, ensure_ascii=False) + "\n")

@@ -8,11 +8,18 @@ and builds the prompt from layers, each with importance and weight:
   3. long memory   memory/MEMORY.md  weight 60
   4. session       current chat   weight 40, last
 
-Higher weight layers come first and are never dropped. When the
-prompt must shrink, lower layers shrink first. This pattern follows
-how nanobot and similar personal agents structure an agent workspace:
-personality and memory as Markdown files, sessions separate.
+The whole prompt fits a character budget (config
+"prompt_budget_chars", roughly 4 chars per token). When it must
+shrink, the oldest session messages drop first; the system layers
+and the most recent messages stay. Only if the system layers alone
+still overflow do they shrink, lowest weight first.
+
+The budget is not only for the first prompt: the tool loop appends
+tool results and assistant tool calls round after round, so chat.py
+re-counts and re-truncates with enforce_budget before every brain
+call, tool definitions included in the count.
 """
+import json
 import os
 
 LAYERS = [
@@ -20,6 +27,11 @@ LAYERS = [
     ("user", "USER.md", 80),
     ("memory", os.path.join("memory", "MEMORY.md"), 60),
 ]
+
+# ~200k chars is roughly 50k tokens: far under the brain's window,
+# with room left for tool definitions and tool results.
+DEFAULT_BUDGET_CHARS = 200_000
+MESSAGE_OVERHEAD = 16  # role/framing per message, approx
 
 
 def read_layer(workspace, relative_path):
@@ -31,15 +43,201 @@ def read_layer(workspace, relative_path):
         return ""
 
 
-def build_prompt(workspace, session_messages):
-    """Assemble system prompt from layers, then the session."""
+def _content_chars(content):
+    if isinstance(content, str):
+        return len(content)
+    if isinstance(content, list):
+        # Vision content: count the text parts; an image is a fixed
+        # allowance, not its base64 length (image tokens are not
+        # proportional to the encoded size).
+        total = 0
+        for part in content:
+            if isinstance(part, dict) and part.get("type") == "text":
+                total += len(str(part.get("text", "")))
+            else:
+                total += 1000
+        return total
+    if content is None:
+        return 0
+    return len(json.dumps(content, ensure_ascii=False))
+
+
+def _message_chars(message):
+    total = _content_chars(message.get("content", ""))
+    if message.get("tool_calls"):
+        total += len(json.dumps(message["tool_calls"],
+                                ensure_ascii=False))
+    return total + MESSAGE_OVERHEAD
+
+
+def messages_chars(messages, extra_chars=0):
+    """Approximate prompt size: messages plus extra (tool definitions)."""
+    return extra_chars + sum(_message_chars(m) for m in messages)
+
+
+def budget_from(config):
+    """Configured prompt budget in chars, with a sane floor."""
+    try:
+        budget = int(config.get("prompt_budget_chars"))
+    except (TypeError, ValueError, AttributeError):
+        budget = DEFAULT_BUDGET_CHARS
+    return max(budget, 1000)
+
+
+def truncate_middle(text, limit):
+    if limit <= 0:
+        return ""
+    if len(text) <= limit:
+        return text
+    marker = "\n[... נחתך ...]\n"
+    if limit <= len(marker):
+        return text[:limit]
+    keep = limit - len(marker)
+    head = keep // 2
+    return text[:head] + marker + text[len(text) - (keep - head):]
+
+
+def build_prompt(workspace, session_messages, budget_chars=None):
+    """Assemble system prompt from layers, then the session.
+
+    Returns messages, the layer names used, and how many oldest
+    session messages were dropped to fit the budget.
+    """
+    budget = budget_from({"prompt_budget_chars": budget_chars})
+
     parts = []
     for name, relative_path, weight in LAYERS:
         text = read_layer(workspace, relative_path)
         if text:
             parts.append({"layer": name, "weight": weight, "text": text})
 
+    session = [dict(m) for m in session_messages]
+    dropped = 0
+
+    def total_chars():
+        system = sum(len(p["text"]) + 2 for p in parts)
+        return system + sum(_message_chars(m) for m in session)
+
+    # Drop oldest session messages first; always keep the newest.
+    while len(session) > 1 and total_chars() > budget:
+        session.pop(0)
+        dropped += 1
+
+    # A single huge recent message: truncate it, keep head and tail.
+    if session and total_chars() > budget:
+        overflow = total_chars() - budget
+        last = session[-1]
+        if isinstance(last.get("content"), str):
+            limit = max(0, len(last["content"]) - overflow)
+            last["content"] = truncate_middle(last["content"], limit)
+
+    # System layers alone still overflow: shrink lowest weight first.
+    for part in sorted(parts, key=lambda p: p["weight"]):
+        if total_chars() <= budget:
+            break
+        overflow = total_chars() - budget
+        limit = max(0, len(part["text"]) - overflow)
+        part["text"] = truncate_middle(part["text"], limit)
+    parts = [p for p in parts if p["text"]]
+
     system = "\n\n".join(part["text"] for part in parts)
     messages = [{"role": "system", "content": system}] if system else []
-    messages.extend(session_messages)
-    return {"messages": messages, "layers": [p["layer"] for p in parts]}
+    messages.extend(session)
+    return {"messages": messages,
+            "layers": [p["layer"] for p in parts],
+            "dropped_messages": dropped}
+
+
+def enforce_budget(messages, budget_chars, extra_chars=0):
+    """Shrink messages until they plus extra_chars fit the budget.
+
+    Called before every brain call in the tool loop, because tool
+    results appended after build_prompt can push the prompt far
+    past the budget build_prompt enforced. Returns (messages,
+    truncated_count); the input list and dicts are not mutated.
+
+    Nothing is dropped, so assistant tool_calls always stay paired
+    with their tool results. Instead content is middle-truncated,
+    oldest tool results first, then oldest session messages, then
+    tool-call arguments, then system layers, and only as a last
+    resort the newest user message.
+    """
+    budget = max(int(budget_chars), 1000)
+    messages = [dict(m) for m in messages]
+    truncated = 0
+
+    def overflow():
+        return messages_chars(messages, extra_chars) - budget
+
+    def shrink(index, floor=200):
+        """Truncate one message's text content toward the budget."""
+        nonlocal truncated
+        content = messages[index].get("content")
+        if not isinstance(content, str) or len(content) <= floor:
+            return False
+        limit = max(floor, len(content) - overflow())
+        if limit >= len(content):
+            return False
+        messages[index]["content"] = truncate_middle(content, limit)
+        truncated += 1
+        return True
+
+    if overflow() <= 0:
+        return messages, 0
+
+    last_user = max(
+        (i for i, m in enumerate(messages) if m.get("role") == "user"),
+        default=-1)
+    phases = [
+        # Oldest tool results are the least valuable and the bulkiest.
+        [i for i, m in enumerate(messages) if m.get("role") == "tool"],
+        # Old session messages, keeping the newest user message whole.
+        [i for i, m in enumerate(messages)
+         if m.get("role") in ("user", "assistant") and i != last_user],
+        # System layers (guidance first, layers after: shrink layers
+        # before guidance, so reverse order).
+        [i for i in range(len(messages) - 1, -1, -1)
+         if messages[i].get("role") == "system"],
+        # Last resort: everything else, newest user included.
+        list(range(len(messages))),
+    ]
+    def shrink_arguments():
+        # Tool-call arguments already executed can be replaced by a
+        # marker; the call/result pairing stays intact.
+        nonlocal truncated
+        for message in messages:
+            if overflow() <= 0:
+                return
+            calls = message.get("tool_calls") or []
+            new_calls = []
+            changed = False
+            for call in calls:
+                function = call.get("function") if isinstance(
+                    call, dict) else None
+                arguments = (function.get("arguments")
+                             if isinstance(function, dict) else None)
+                if (overflow() > 0 and isinstance(arguments, str)
+                        and len(arguments) > 64):
+                    function = dict(function)
+                    function["arguments"] = '{"_truncated": true}'
+                    call = dict(call)
+                    call["function"] = function
+                    changed = True
+                    truncated += 1
+                new_calls.append(call)
+            if changed:
+                message["tool_calls"] = new_calls
+
+    for phase_no, phase in enumerate(phases):
+        for index in phase:
+            if overflow() <= 0:
+                return messages, truncated
+            shrink(index)
+        if phase_no == 1:
+            shrink_arguments()
+    # Absolute last resort: floors off, shrink anything left.
+    for index in range(len(messages)):
+        if overflow() <= 0:
+            break
+        shrink(index, floor=0)
+    return messages, truncated

@@ -4,9 +4,14 @@ An agent is a managed entity: an id, a personality file, the tools
 it may use, its memory directory, and which model sits behind it.
 Definitions live in config.json, not in code.
 
-The root agent is separate and marked. It has access to everything
-on the computer, it is never the default, and it only exists when
-the config says so explicitly.
+Root has two separate meanings, kept apart on purpose:
+  root          an always-root agent (separate, marked, never the
+                default, only when config says so explicitly)
+  root_capable  this agent may use the per-chat Root switch when
+                the request carries a valid root token. Adam is
+                capable: the switch is how David grants root in a
+                chat. An agent that is not capable can never get
+                root, token or not.
 """
 
 
@@ -26,6 +31,9 @@ class Registry:
         # Root is opt-in and explicit, never implied by a name.
         definition = dict(definition)
         definition["root"] = definition.get("root") is True
+        # Always-root implies capable; otherwise config must say so.
+        definition["root_capable"] = bool(
+            definition["root"] or definition.get("root_capable") is True)
         definition.setdefault("tools", [])
         self.definitions[agent_id] = definition
 
@@ -36,6 +44,7 @@ class Registry:
                 "id": definition["id"],
                 "name": definition.get("name", definition["id"]),
                 "root": definition["root"],
+                "root_capable": definition["root_capable"],
                 "tools": definition["tools"],
                 "model": definition.get("model"),
             }
