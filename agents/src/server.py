@@ -10,7 +10,12 @@ POST /session/delete delete one session
 POST /session/rename {agent, session, title} rename (empty title clears)
 POST /checkpoint     save every agent's memory now
 POST /agents/create  {id, name, personality, root_capable,
-                      tool_profile, read_scope} new agent
+                      tool_profile, read_scope, template?} new agent
+GET  /agents/detail  ?agent= one agent + personality + memory
+GET  /agents/templates  personality templates for creation
+POST /agents/update  {id, name, personality, memory?,
+                      root_capable, tool_profile, read_scope}
+POST /agents/delete  {id} delete folder (not default/last)
 POST /memory/propose {agent, session} brain summary, writes nothing
 POST /memory/approve {agent, session, proposal} append to memory.md
 POST /context/reset  {agent, session, reason} clear model memory
@@ -131,6 +136,15 @@ def make_handler(config, registry):
                     query.get("session", [""])[0]))
             elif path in ("/status", "/agents"):
                 self.send_json({"agents": registry.list_agents()})
+            elif path == "/agents/templates":
+                self.send_json({"templates": registry.templates()})
+            elif path == "/agents/detail":
+                detail, error = registry.detail(
+                    query.get("agent", [""])[0])
+                if error:
+                    self.send_json({"error": error[0]}, error[1])
+                else:
+                    self.send_json({"agent": detail})
             else:
                 self.send_json({"error": "not found"}, 404)
 
@@ -186,7 +200,8 @@ def make_handler(config, registry):
                     request.get("personality", ""),
                     request.get("root_capable", False),
                     request.get("tool_profile", "standard"),
-                    request.get("read_scope", "sandbox"))
+                    request.get("read_scope", "sandbox"),
+                    request.get("template"))
                 if error:
                     self.send_json({"error": error[0]}, error[1])
                 else:
@@ -197,6 +212,24 @@ def make_handler(config, registry):
                         "tool_profile": definition["tool_profile"],
                         "read_scope": definition["read_scope"],
                         "tools": definition["tools"]}}, 201)
+            elif path == "/agents/update":
+                detail, error = registry.update(
+                    request.get("id", ""), request.get("name", ""),
+                    request.get("personality", ""),
+                    request.get("memory"),
+                    request.get("root_capable", False),
+                    request.get("tool_profile", "standard"),
+                    request.get("read_scope", "sandbox"))
+                if error:
+                    self.send_json({"error": error[0]}, error[1])
+                else:
+                    self.send_json({"updated": True, "agent": detail})
+            elif path == "/agents/delete":
+                result, error = registry.delete(request.get("id", ""))
+                if error:
+                    self.send_json({"error": error[0]}, error[1])
+                else:
+                    self.send_json(result)
             elif path == "/memory/propose":
                 self.send_result(memory_lib.propose(
                     config, registry,
