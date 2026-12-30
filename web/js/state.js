@@ -1,7 +1,14 @@
-/* מצב משותף של הממשק. מוק בלבד, בלי חיבור לשרת. */
+/* מצב משותף של הממשק המחובר */
 const AppState = {
   sidebarOpen: window.innerWidth >= 768,
   rootMode: false,
   settingsView: 'home',
+  agent: 'adam',
+  agentName: 'אדם',
+  agents: [],
+  session: 'web-' + Date.now(),
+  attachment: null,
+  sending: false,
+  engines: {},
 };
 const isMobile = () => window.innerWidth < 768;

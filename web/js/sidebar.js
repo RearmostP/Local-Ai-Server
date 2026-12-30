@@ -16,11 +16,6 @@ function toggleSidebar(forceState) {
   AppState.sidebarOpen = typeof forceState === 'boolean' ? forceState : !AppState.sidebarOpen;
   applySidebarState();
 }
-function selectChat(el) {
-  document.querySelectorAll('.chat-item').forEach(b => b.classList.remove('active'));
-  el.classList.add('active');
-  if (isMobile()) toggleSidebar(false);
-}
 function toggleRootMode() {
   AppState.rootMode = !AppState.rootMode;
   document.getElementById('commandBar').classList.toggle('root-active', AppState.rootMode);
