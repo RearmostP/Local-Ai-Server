@@ -70,3 +70,36 @@
   .sidebar{position:relative;transform:none;transition:width .3s}
   .sidebar.closed{width:0;overflow:hidden;border-left:0}
 }
+
+/* מחיקת שיחה בלחיצה ארוכה: גיליון אישור תחתון בסגנון הממשק */
+.chat-item{-webkit-touch-callout:none;touch-action:pan-y}
+.chat-item.pressing{background:rgba(248,113,113,.14);color:var(--text-primary)}
+.delete-backdrop{
+  position:fixed;inset:0;z-index:50;
+  background:rgba(0,0,0,.6);backdrop-filter:blur(4px);
+}
+.delete-sheet{
+  position:fixed;left:12px;right:12px;bottom:12px;z-index:51;
+  max-width:420px;margin:0 auto;padding:18px;
+  background:rgba(22,22,24,.97);backdrop-filter:blur(24px);
+  border:1px solid rgba(255,255,255,.1);border-radius:28px;
+  display:flex;flex-direction:column;gap:10px;text-align:center;
+  box-shadow:0 20px 50px rgba(0,0,0,.6);
+}
+.delete-title{font-size:16px;font-weight:600}
+.delete-sub{
+  font-size:13px;color:var(--text-secondary);
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
+}
+.delete-confirm{
+  height:48px;border-radius:9999px;font-size:15px;font-weight:600;
+  background:rgba(248,113,113,.16);color:var(--red);
+  border:1px solid rgba(248,113,113,.35);transition:background .15s;
+}
+.delete-confirm:active{background:rgba(248,113,113,.28)}
+.delete-cancel{
+  height:48px;border-radius:9999px;font-size:15px;
+  background:rgba(255,255,255,.06);color:var(--text-primary);
+  transition:background .15s;
+}
+.delete-cancel:active{background:rgba(255,255,255,.12)}

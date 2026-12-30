@@ -64,3 +64,63 @@
   .messages{padding:24px 64px 112px}
   .command-wrap{bottom:24px;padding:0 40px}
 }
+
+.attach-chip{display:flex;align-items:center;gap:8px;margin:0 0 8px;padding:8px 14px;border-radius:9999px;background:var(--surface);border:1px solid var(--border-subtle);font-size:13px;width:fit-content}
+.thought-line{color:var(--text-secondary);font-size:12px}
+/* Markdown בתוך בלוק הודעת האג'נט בלבד */
+.msg-text.md{min-width:0;max-width:100%;overflow-wrap:break-word}
+.msg-text.md p{margin:0 0 10px}.msg-text.md p:last-child{margin-bottom:0}
+.msg-text.md h2,.msg-text.md h3,.msg-text.md h4{margin:14px 0 8px;line-height:1.35}
+.msg-text.md h2{font-size:19px}.msg-text.md h3{font-size:17px}.msg-text.md h4{font-size:15px}
+.msg-text.md hr{border:0;border-top:1px solid var(--border-subtle);margin:14px 0}
+.msg-text.md ul,.msg-text.md ol{margin:0 0 10px;padding-inline-start:22px}
+.msg-text.md li{margin:0 0 4px}
+.msg-text.md blockquote{
+  margin:0 0 10px;padding:2px 12px;color:var(--text-secondary);
+  border-inline-start:3px solid var(--border-subtle);
+}
+.msg-text.md a{
+  color:#7cc4ff;text-decoration:none;
+  overflow-wrap:anywhere;word-break:break-word;
+}
+.msg-text.md code{
+  background:var(--surface);padding:1px 6px;border-radius:6px;font-size:13px;
+  overflow-wrap:anywhere;
+}
+.msg-text.md pre{
+  direction:ltr;text-align:left;overflow-x:auto;max-width:100%;
+  background:var(--surface);border:1px solid var(--border-subtle);
+  border-radius:14px;padding:12px 14px;margin:0 0 10px;
+  -webkit-overflow-scrolling:touch;
+}
+.msg-text.md pre code{
+  background:transparent;padding:0;border-radius:0;
+  font-size:13px;line-height:1.55;white-space:pre;overflow-wrap:normal;
+}
+.msg-text.md .tablewrap{
+  overflow-x:auto;max-width:100%;margin:0 0 10px;
+  -webkit-overflow-scrolling:touch;
+}
+.msg-text.md table{border-collapse:collapse;width:100%;font-size:14px}
+.msg-text.md th,.msg-text.md td{
+  border:1px solid var(--border-subtle);padding:7px 10px;text-align:start;
+  overflow-wrap:anywhere;
+}
+.msg-text.md th{background:var(--surface)}
+.msg-text.md img{max-width:100%;height:auto;border-radius:12px}
+
+/* צביעת סינטקס highlight.js, ערכת כהה שקטה שמתאימה לרקע #0A0A0A */
+.msg-text.md pre code.hljs{color:#c9d1d9}
+.msg-text.md .hljs-comment,.msg-text.md .hljs-quote{color:#6e7681;font-style:italic}
+.msg-text.md .hljs-keyword,.msg-text.md .hljs-selector-tag,.msg-text.md .hljs-doctag{color:#bb9af7}
+.msg-text.md .hljs-string,.msg-text.md .hljs-regexp,.msg-text.md .hljs-addition{color:#9ece6a}
+.msg-text.md .hljs-number,.msg-text.md .hljs-literal{color:#ff9e64}
+.msg-text.md .hljs-title,.msg-text.md .hljs-section{color:#7aa2f7}
+.msg-text.md .hljs-built_in,.msg-text.md .hljs-type,.msg-text.md .hljs-class .hljs-title{color:#2ac3de}
+.msg-text.md .hljs-attr,.msg-text.md .hljs-attribute,.msg-text.md .hljs-property,.msg-text.md .hljs-variable,.msg-text.md .hljs-template-variable{color:#7dcfff}
+.msg-text.md .hljs-name,.msg-text.md .hljs-tag{color:#f7768e}
+.msg-text.md .hljs-meta,.msg-text.md .hljs-operator,.msg-text.md .hljs-punctuation{color:#89ddff}
+.msg-text.md .hljs-symbol,.msg-text.md .hljs-bullet,.msg-text.md .hljs-link{color:#e0af68}
+.msg-text.md .hljs-deletion{color:#f7768e}
+.msg-text.md .hljs-emphasis{font-style:italic}
+.msg-text.md .hljs-strong{font-weight:600}
