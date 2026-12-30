@@ -41,7 +41,11 @@ restart אבל בלי לפתוח ולפרסר את הקובץ בכל קריאת 
 ## Endpoints
 
 - `GET /status` — מי קיים: id, שם, האם מותר Root, `tool_profile`, `read_scope`, כלים שמוצעים למוח.
-- `POST /agents/create` — `{id, name, personality, root_capable, tool_profile?, read_scope?}` יוצר אג'נט חדש עם תיקייה משלו, בלי restart. פרופיל/טווח לא מוכרים, או `read_scope: system` בלי `readonly`, נדחים ב־400.
+- `POST /agents/create` — `{id, name, personality, root_capable, tool_profile?, read_scope?, template?}` יוצר אג'נט חדש עם תיקייה משלו, בלי restart. `template` ממלא אישיות ריקה מתבנית ב־`agents/templates/`. פרופיל/טווח לא מוכרים, או `read_scope: system` בלי `readonly`, נדחים ב־400.
+- `GET /agents/templates` — תבניות אישיות לחלון היצירה, עם הרשאות מוצעות מהזרע באותו שם.
+- `GET /agents/detail?agent=<id>` — אג'נט אחד עם `personality` ו־`memory`, לחלון העריכה. לא מוכר 404, id לא תקין 400.
+- `POST /agents/update` — `{id, name, personality, memory?, root_capable, tool_profile, read_scope}` עורך במקום: `agent.json` (מפתחות לא מוכרים נשמרים), `personality.md`, ו־`memory.md` כש־`memory` נשלח (עריכת דוד בממשק היא האישור שלו). ה־id לא משתנה. כתיבה אטומית.
+- `POST /agents/delete` — `{id}` מוחק את כל תיקיית האג'נט (שיחות, workspace, זיכרון) ורושם tombstone ב־`agents/.deleted-agents.json`, כדי שאג'נט זרע שנמחק לא יחזור מה־config, משירות הכלים או מהתקנה חוזרת. אג'נט ברירת המחדל והאג'נט האחרון מוגנים (409). יצירה מחדש של אותו id מנקה את ה־tombstone.
 - `POST /memory/propose` — `{agent, session}` המוח מסכם שיחה להצעת זיכרון; שום דבר לא נכתב.
 - `POST /memory/approve` — `{agent, session, proposal}` מוסיף ל־`memory.md`. בממשק זה קורה רק אחרי אישור דוד (CSRF).
 - `POST /context/reset` — `{agent, session, reason}` מנקה זיכרון מודל במעבר שיחה/אג'נט/מנוע. מחזיר `local_reset: true` תמיד (קאשים מקומיים נוקו), ו־`reset`/`brain_reset` אמיתיים רק כשמנהל המודלים אישר את הצד שלו — לא הצלחה גורפת כשאי אפשר להגיע אליו.
