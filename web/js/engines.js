@@ -8,22 +8,62 @@
      -> Qwen3-Coder-30B-A3B */
 function shortModelName(name) {
   if (!name) return '';
-  let base = String(name).split('/').pop().split(':')[0];
-  const drop = /^(uncensored|instruct|chat|gguf|stq|awq|gptq|f16|bf16|fp16|q\d.*|\d+(\.\d+)?bpw|\d+gb)$/i;
+  let base = String(name).split('/').pop().split(':')[0]
+    .replace(/\.(gguf|ggml|safetensors|bin|basalt)$/i, '');
+  /* סימוני קוונטיזציה/אריזה בסוף השם: FP8, FP4, INT4/8, NF4,
+     MXFP4, NVFP4, E4M3/E5M2, W8A8, Q4_K_M, IQ3, 4bit, AWQ... */
+  const drop = /^(uncensored|instruct|chat|gguf|ggml|safetensors|stq|awq|gptq|exl2|mlx|bnb|quant|quantized|f16|f32|bf16|fp16|fp32|fp8|fp4|int8|int4|int2|nf4|nf8|mxfp4|mxfp8|nvfp4|e4m3(fn)?|e5m2(fn)?|w\d+a\d+|q\d.*|iq\d.*|\d+(\.\d+)?bpw|\d+gb|\d+bit)$/i;
   const parts = base.split('-');
-  while (parts.length > 1 && drop.test(parts[parts.length - 1])) {
-    parts.pop();
+  while (parts.length) {
+    const last = parts[parts.length - 1];
+    if (parts.length > 1 && drop.test(last)) {
+      parts.pop(); continue;
+    }
+    /* סיומת עם קו תחתון: Model_fp8, FP8_e4m3fn, Model_q4_k_m.
+       מורידים מקטעי קוונטיזציה מהסוף; אם כל החלק כזה, כל
+       החלק יורד. שם כמו t5xxl_fp8_e4m3fn נשאר t5xxl. */
+    if (!last.includes('_')) break;
+    const segments = last.split('_');
+    let trimmed = false;
+    while (segments.length > 1 &&
+           drop.test(segments[segments.length - 1])) {
+      segments.pop();
+      trimmed = true;
+    }
+    if (!trimmed) break;
+    if (segments.length === 1 && drop.test(segments[0])) {
+      if (parts.length === 1) break; /* לא מרוקנים את השם */
+      parts.pop();
+    } else {
+      parts[parts.length - 1] = segments.join('_');
+      /* אחרי קיצוץ הקו התחתון החלק החדש אינו סיומת להסרה,
+         אבל חלק שלפניו אולי כן (Model-FP8_e4m3fn כבר טופל;
+         Model-Instruct_fp8 -> Model) */
+      if (!drop.test(parts[parts.length - 1])) break;
+    }
   }
   base = parts.join('-');
   if (base.length > 30) {
+    /* מקסימום 30 תווים כולל ה-…: חלקים שלמים עד 29 תווים.
+       החישוב הישן הוסיף מפריד גם לחלק הראשון ואפשר 30+… */
     const kept = [];
     for (const part of base.split('-')) {
-      if (kept.join('-').length + part.length + 1 > 30) break;
+      const candidate = kept.length ? kept.join('-') + '-' + part : part;
+      if (candidate.length > 29) break;
       kept.push(part);
     }
-    base = (kept.length ? kept.join('-') : base.slice(0, 30)) + '…';
+    base = (kept.length ? kept.join('-') : base.slice(0, 29)) + '…';
   }
   return base;
+}
+function loadedModels(e) {
+  /* כל המודלים התושבים של מנוע (Ollama יכול להחזיק כמה).
+     שרת ישן בלי loaded_models: נופלים ל-model היחיד. */
+  const list = (e && Array.isArray(e.loaded_models))
+    ? e.loaded_models.filter(n => typeof n === 'string' && n)
+    : [];
+  if (list.length) return list;
+  return (e && e.model) ? [e.model] : [];
 }
 function attachModelNameLongPress(el, fullName) {
   /* לחיצה ארוכה מציגה את השם המלא בטוסט; title עושה אותו
@@ -77,21 +117,33 @@ function renderEngines(){
   setText('menuActiveEngine', active);
   document.getElementById('engineOllama').classList.toggle('active', activeId === 'ollama');
   document.getElementById('engineBasalt').classList.toggle('active', activeId === 'basalt');
-  const loadedName = basaltLoaded ? (basalt.model || 'Basalt') :
-    ollamaLoaded ? (ollama.model || 'Ollama') : '';
+  /* כל התושבים, לא רק הראשון: Ollama יכול להחזיק כמה מודלים */
+  const loadedNames = basaltLoaded ? loadedModels(basalt) :
+    ollamaLoaded ? loadedModels(ollama) : [];
+  const loadedLabel = loadedNames.length
+    ? loadedNames.map(shortModelName).join(' + ')
+    : (basaltLoaded ? 'Basalt' : ollamaLoaded ? 'Ollama' : '');
+  setText('activeModelLabel', loadedNames.length > 1
+    ? 'מודלים טעונים כרגע ב-VRAM' : 'מודל טעון כרגע ב-VRAM');
   setText('activeModelName',
     loadingId ? ('טוען את ' + (loadingId === 'basalt' ? 'Basalt' : 'Ollama') + '...') :
-    loadedName ? shortModelName(loadedName) : 'אין מודל טעון כרגע');
+    loadedLabel || 'אין מודל טעון כרגע');
   const activeNameEl = document.getElementById('activeModelName');
-  if (activeNameEl) attachModelNameLongPress(activeNameEl, loadedName);
+  if (activeNameEl) {
+    attachModelNameLongPress(activeNameEl, loadedNames.join('\n'));
+  }
   /* Unload פעיל רק כשמודל טעון באמת; אחרת מושבת, לא טוסט */
   const unloadBtn = document.getElementById('unloadBtn');
   if (unloadBtn) {
     const canUnload = (basaltLoaded || ollamaLoaded) &&
       !AppState.engineBusy;
     unloadBtn.disabled = !canUnload;
-    unloadBtn.title = canUnload ? 'פרוק מודל מה-VRAM' :
-      (AppState.engineBusy ? 'פעולת מנוע כבר רצה' : 'אין מודל טעון');
+    /* Unload עוצר את המנוע כולו, אז כל התושבים יורדים יחד */
+    unloadBtn.title = canUnload
+      ? (loadedNames.length > 1
+          ? 'פרוק את כל המודלים מה-VRAM (עצירת המנוע)'
+          : 'פרוק מודל מה-VRAM')
+      : (AppState.engineBusy ? 'פעולת מנוע כבר רצה' : 'אין מודל טעון');
   }
   /* ברירת מחדל: המנוע הפעיל */
   if (!AppState.selectedEngine && activeId) AppState.selectedEngine = activeId;
@@ -115,7 +167,14 @@ function renderModelList(){
       (label ? label + ' כבוי כרגע' : 'אין מנוע פועל כרגע') + '</div></div>';
     return;
   }
-  (e.models || []).forEach(name => {
+  /* כל תושב מסומן Loaded, גם אם יש כמה; תושב שלא מופיע
+     ברשימת הזמינים עדיין מוצג, שלא ייעלם מהתצוגה */
+  const loaded = loadedModels(e);
+  const names = [...(e.models || [])];
+  loaded.forEach(name => {
+    if (!names.includes(name)) names.push(name);
+  });
+  names.forEach(name => {
     const row = document.createElement('div');
     row.className = 'model-row';
     const title = document.createElement('div');
@@ -124,8 +183,9 @@ function renderModelList(){
     attachModelNameLongPress(title, name);
     const btn = document.createElement('button');
     btn.className = 'load-btn';
-    btn.textContent = (e.model === name) ? 'Loaded' : 'Load';
-    btn.disabled = (e.model === name);
+    const isLoaded = loaded.includes(name);
+    btn.textContent = isLoaded ? 'Loaded' : 'Load';
+    btn.disabled = isLoaded;
     btn.onclick = () => loadModel(id, name);
     row.appendChild(title);
     row.appendChild(btn);
@@ -159,6 +219,13 @@ async function startEngine(engine, model) {
   try {
     const refreshed = await refreshSettings();
     const state = engineState(engine);
+    /* הריענון שאחרי ה-POST רואה loading (שלנו או מפעולה
+       אחרת): syncLoadingPolling כבר השאיר את המעקב רץ עד
+       סטטוס בלי loading. אם הריענון נכשל אבל ה-POST עצמו
+       אמר loading, גם אז ממשיכים לעקוב. */
+    if (!refreshed && data.state === 'loading') {
+      startSettingsPolling('loading');
+    }
     if (!refreshed) {
       return {ok: false, state,
               error: data.error || 'לא הצלחתי לאמת את מצב המנוע'};
@@ -202,6 +269,10 @@ async function unloadModel() {
   const active = basalt.state === 'loaded' ? 'basalt' :
     (ollama.state === 'loaded' ? 'ollama' : null);
   if (!active) { showToast('אין מודל טעון כרגע'); return; }
+  /* Unload הוא עצירת מנוע, לא פריקה פר-מודל: כל התושבים
+     של המנוע (גם כמה ב-Ollama) יורדים יחד. */
+  const residentCount = loadedModels(
+    active === 'basalt' ? basalt : ollama).length;
   AppState.engineBusy = true;
   renderEngines();
   try {
@@ -217,9 +288,12 @@ async function unloadModel() {
     if (!refreshed) {
       showToast('נשלחה פריקה, אבל לא הצלחתי לאמת את המצב');
     } else if (engineState(active) === 'loaded') {
-      showToast('המודל עדיין טעון, הפריקה לא הושלמה');
+      showToast(residentCount > 1
+        ? 'עדיין יש מודלים טעונים, הפריקה לא הושלמה'
+        : 'המודל עדיין טעון, הפריקה לא הושלמה');
     } else {
-      showToast('המודל נפרק מה-VRAM');
+      showToast(residentCount > 1
+        ? 'כל המודלים נפרקו מה-VRAM' : 'המודל נפרק מה-VRAM');
     }
   } catch (e) {
     showToast('שגיאה: החיבור לשרת נכשל');

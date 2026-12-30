@@ -13,6 +13,9 @@ applySidebarState();
   ]);
   if (statusResult.status === 'fulfilled') {
     AppState.engines = statusResult.value || {};
+    /* מנוע שכבר טוען בעליית העמוד (מפעולה אחרת): עוקבים
+       אחריו עד שהוא לא ב-loading יותר */
+    syncLoadingPolling();
   }
   renderEngines();
   if (agentsResult.status === 'fulfilled') {

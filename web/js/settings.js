@@ -6,7 +6,7 @@ function openSettings() {
   refreshSettings();
 }
 function closeSettings() {
-  /* סוגרים רק את סיבת החומרה: מעקב הדלקת מנוע ממשיך גם כשההגדרות סגורות */
+  /* סוגרים רק את סיבת החומרה: מעקב הדלקה/טעינה ממשיך גם כשההגדרות סגורות */
   stopSettingsPolling('hardware');
   document.getElementById('settingsOverlay').classList.remove('open');
 }
@@ -21,8 +21,10 @@ function openSettingsView(viewId, title) {
   else stopSettingsPolling('hardware');
 }
 /* Polling אחד בלבד לכל הממשק. סיבות: 'hardware' כשהמוניטור פתוח,
-   'engine' בזמן הדלקת מנוע (js/engines.js). הטיימר רץ כל עוד יש
-   סיבה אחת לפחות, אז הדלקה מעל מוניטור פתוח לא מכפילה בקשות. */
+   'engine' בזמן הדלקת מנוע מהממשק הזה (js/engines.js), ו-'loading'
+   כשסטטוס מהשרת מראה מנוע טוען — גם אם הטעינה התחילה מפעולה
+   אחרת. הטיימר רץ כל עוד יש סיבה אחת לפחות, אז הדלקה מעל
+   מוניטור פתוח לא מכפילה בקשות. */
 const settingsPollReasons = new Set();
 function startSettingsPolling(reason) {
   settingsPollReasons.add(reason);
@@ -36,6 +38,17 @@ function stopSettingsPolling(reason) {
     clearInterval(AppState.hardwareTimer);
     AppState.hardwareTimer = null;
   }
+}
+function syncLoadingPolling() {
+  /* נקרא רק אחרי סטטוס מוצלח מהשרת: כל עוד מנוע כלשהו
+     ב-loading ממשיכים לעקוב, גם אם ה-POST שהתחיל את הטעינה
+     כבר חזר (או שהטעינה התחילה מפעולה אחרת לגמרי). עוצרים
+     רק כשסטטוס מוצלח מראה שאין יותר loading; כשל ריענון
+     לא עוצר, כי הוא לא מוכיח שהטעינה הסתיימה. */
+  const anyLoading = Object.values(AppState.engines || {})
+    .some(e => e && e.state === 'loading');
+  if (anyLoading) startSettingsPolling('loading');
+  else stopSettingsPolling('loading');
 }
 function settingsBack() {
   if (AppState.settingsView === 'home') closeSettings();
@@ -90,6 +103,7 @@ async function refreshSettingsOnce(){
       apiGet('/api/status'), apiGet('/api/memory'), apiGet('/api/agents'),
     ]);
     AppState.engines = status || {};
+    syncLoadingPolling();
     renderEngines();
     renderAgents(agents.agents || []);
     setText('connStatus', 'מחובר');
@@ -126,7 +140,9 @@ async function refreshSettingsOnce(){
     renderCpu(memory.cpu);
     return true;
   } catch (e) {
-    /* apiGet זורק על שגיאת HTTP: לא "מחובר", בלי חומרה/מנועים ישנים */
+    /* apiGet זורק על שגיאת HTTP: לא "מחובר", בלי חומרה/מנועים ישנים.
+       סיבת 'loading' לא נסגרת כאן: כשל לא מוכיח שהטעינה
+       הסתיימה, וה-polling ינסה שוב עד סטטוס מוצלח. */
     setText('connStatus', 'לא מחובר');
     AppState.engines = {};
     renderEngines();
