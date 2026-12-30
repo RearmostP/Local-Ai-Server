@@ -187,10 +187,27 @@ def engine_emergency_unload(config):
     # Stops every engine and verifies VRAM drained; the internal
     # token is added by call_json, CSRF was validated by the web
     # server before this is called.
+    #
+    # Worst case in the model manager, per engine: stop_cmd up
+    # to 60s, then terminate 15s + kill 5s, then up to 15s
+    # verifying the port went quiet, plus probes. That is ~120s
+    # per engine with margin, on top of one 10s checkpoint, the
+    # final 30s all-quiet verification, VRAM recheck and memory
+    # snapshots. The old flat 300s fit two engines; a third
+    # stuck engine could pass it and the browser would see a
+    # 504 while the unload kept running. Default 900s, and the
+    # floor grows with the configured engine count so a config
+    # value cannot reintroduce the too-short timeout.
+    engines = config.get("engines")
+    engine_count = len(engines) if isinstance(engines, dict) \
+        and engines else 3
+    minimum = 120 + 120 * engine_count
+    timeout = _timeout_seconds(
+        config, "emergency_unload_timeout_seconds", 900, minimum)
     return call_json(
         config,
         config["model_manager_url"].rstrip("/") + "/emergency-unload",
-        {}, timeout=300)
+        {}, timeout=timeout)
 
 
 def agent_create(config, request):
