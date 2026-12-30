@@ -4,17 +4,52 @@ GET  /status   engine states
 GET  /memory   memory scan
 POST /start    {"engine": "basalt"}
 POST /stop     {"engine": "basalt"}
+POST /chat     {"messages": [...], "model": ..., "tools": [...]}
+
+Every endpoint, GET included, requires the X-Internal-Token header
+matching the internal token file (see tokens.py). The web proxy and
+the agents service send it; a browser page or a random local process
+cannot, which is the point. POST also requires
+Content-Type: application/json, so a simple cross-origin form/fetch
+POST (text/plain) is refused before the body is even read.
 """
 import json
+import sys
+import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from brain import chat as brain_chat
 from engines import Engines
 from memory import scan_memory
+from tokens import check_token
+
+MAX_BODY_BYTES = 10 * 1024 * 1024
 
 
-def make_handler(engines):
+def normalize_path(raw_path):
+    """Route path: query/fragment stripped, trailing slash ignored.
+
+    "/status?x=1" and "/status/" are "/status". Nothing else is
+    rewritten: "/../status" and encoded forms stay as-is and
+    simply do not match a route (404), so normalization cannot
+    be used for traversal. (BaseHTTPRequestHandler itself
+    collapses a leading "//" to "/" before we see the path.)
+    """
+    # Manual split, not urlsplit: "//status" would parse as a
+    # netloc there.
+    path = raw_path.split("?", 1)[0].split("#", 1)[0]
+    if len(path) > 1:
+        path = path.rstrip("/")
+    return path or "/"
+
+
+def make_handler(engines, config):
     class Handler(BaseHTTPRequestHandler):
+        # Socket inactivity timeout for reading the request. Long
+        # engine loads happen after the body is read, so this does
+        # not cut a slow /start or /chat response.
+        timeout = 30
+
         def log_message(self, *args):
             pass
 
@@ -26,39 +61,147 @@ def make_handler(engines):
             self.end_headers()
             self.wfile.write(body)
 
-        def do_GET(self):
-            if self.path == "/status":
-                self.send_json(engines.status())
-            elif self.path == "/memory":
-                self.send_json(scan_memory(engines.states_only()))
-            else:
-                self.send_json({"error": "not found"}, 404)
+        def authorized(self):
+            """True, or sends 401/503 and returns False. Fail closed:
+            no token file on the server means nobody gets in."""
+            result = check_token(
+                config, "internal_token_file",
+                self.headers.get("X-Internal-Token"))
+            if result is None:
+                self.close_connection = True
+                self.send_json(
+                    {"error": "internal token not configured"}, 503)
+                return False
+            if not result:
+                self.close_connection = True
+                self.send_json({"error": "unauthorized"}, 401)
+                return False
+            return True
 
-        def do_POST(self):
-            length = int(self.headers.get("Content-Length") or 0)
+        def read_json_body(self):
+            """Parsed JSON object, or None after sending the error."""
+            content_type = (self.headers.get("Content-Type") or "")
+            if content_type.split(";")[0].strip().lower() \
+                    != "application/json":
+                self.close_connection = True
+                self.send_json(
+                    {"error": "Content-Type must be application/json"},
+                    415)
+                return None
+            if self.headers.get("Transfer-Encoding"):
+                self.close_connection = True
+                self.send_json(
+                    {"error": "chunked bodies are not supported"}, 400)
+                return None
+            raw_length = self.headers.get("Content-Length")
+            try:
+                length = int(raw_length) if raw_length is not None else 0
+            except ValueError:
+                self.close_connection = True
+                self.send_json({"error": "bad Content-Length"}, 400)
+                return None
+            if length < 0:
+                self.close_connection = True
+                self.send_json({"error": "bad Content-Length"}, 400)
+                return None
+            if length > MAX_BODY_BYTES:
+                self.close_connection = True
+                self.send_json({"error": "body too large"}, 413)
+                return None
             try:
                 request = json.loads(self.rfile.read(length) or b"{}")
             except Exception:
-                request = {}
+                self.send_json({"error": "body is not valid JSON"}, 400)
+                return None
+            if not isinstance(request, dict):
+                self.send_json({"error": "body must be a JSON object"}, 400)
+                return None
+            return request
 
-            if self.path == "/chat":
-                self.send_json(brain_chat(
-                    engines, request.get("messages", []), request.get("model"),
-                    tools=request.get("tools")))
-                return
+        def do_GET(self):
+            try:
+                if not self.authorized():
+                    return
+                path = normalize_path(self.path)
+                if path == "/status":
+                    self.send_json(engines.status())
+                elif path == "/memory":
+                    self.send_json(scan_memory(engines.states_only()))
+                else:
+                    self.send_json({"error": "not found"}, 404)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            except Exception as error:
+                self._send_error(error)
 
-            engine = request.get("engine")
-            if engine not in engines.definitions:
-                self.send_json({"error": "unknown engine"}, 400)
-                return
+        def do_POST(self):
+            try:
+                if not self.authorized():
+                    return
+                request = self.read_json_body()
+                if request is None:
+                    return
+                path = normalize_path(self.path)
 
-            if self.path == "/start":
-                self.send_json(engines.start(engine))
-            elif self.path == "/stop":
-                with engines.lock:
-                    self.send_json(engines.stop(engine))
-            else:
-                self.send_json({"error": "not found"}, 404)
+                if path == "/chat":
+                    messages = request.get("messages", [])
+                    if not isinstance(messages, list):
+                        self.send_json(
+                            {"error": "messages must be a list"}, 400)
+                        return
+                    if request.get("tools") is not None and not \
+                            isinstance(request.get("tools"), list):
+                        self.send_json(
+                            {"error": "tools must be a list"}, 400)
+                        return
+                    if request.get("model") is not None and not \
+                            isinstance(request.get("model"), str):
+                        self.send_json(
+                            {"error": "model must be a string"}, 400)
+                        return
+                    result = brain_chat(
+                        engines, messages, request.get("model"),
+                        tools=request.get("tools"))
+                    # A brain failure is an upstream failure, not a
+                    # successful empty answer.
+                    self.send_json(
+                        result, 502 if result.get("error") else 200)
+                    return
+
+                engine = request.get("engine")
+                if path in ("/start", "/stop"):
+                    if not isinstance(engine, str) or \
+                            engine not in engines.definitions:
+                        self.send_json({"error": "unknown engine"}, 400)
+                        return
+                    if request.get("model") is not None and not \
+                            isinstance(request.get("model"), str):
+                        self.send_json(
+                            {"error": "model must be a string"}, 400)
+                        return
+                    if path == "/start":
+                        self.send_json(
+                            engines.start(engine, request.get("model")))
+                    else:
+                        # No operation lock: stop must interrupt a load.
+                        self.send_json(engines.stop(engine))
+                else:
+                    self.send_json({"error": "not found"}, 404)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
+            except Exception as error:
+                self._send_error(error)
+
+        def _send_error(self, error):
+            # Full detail to the private server log; the client
+            # gets a generic message with no paths or URLs.
+            traceback.print_exception(
+                type(error), error, error.__traceback__,
+                file=sys.stderr)
+            try:
+                self.send_json({"error": "internal error"}, 500)
+            except Exception:
+                pass
 
     return Handler
 
@@ -67,5 +210,6 @@ def serve(config):
     engines = Engines(config)
     port = config.get("port", 18110)
     print(f"model-manager on {port}", flush=True)
-    server = ThreadingHTTPServer(("127.0.0.1", port), make_handler(engines))
+    server = ThreadingHTTPServer(
+        ("127.0.0.1", port), make_handler(engines, config))
     server.serve_forever()

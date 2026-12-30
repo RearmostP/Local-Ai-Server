@@ -3,8 +3,11 @@
 Rules that exist so whole classes of problems cannot happen,
 including problems nobody has thought of yet.
 """
+import sys
 import time
 import urllib.request
+
+from tokens import read_token
 
 # Basalt and Ollama never run in parallel. Ever.
 # There is no need for it, and it prevents unwanted problems.
@@ -49,13 +52,16 @@ def protect_agent_memory(config):
     url = config.get("agents_url")
     if not url:
         return {"checkpoint": "no agents_url in config"}
+    headers = {"Content-Type": "application/json"}
+    token = read_token(config, "internal_token_file")
+    if token:
+        headers["X-Internal-Token"] = token
     try:
         request = urllib.request.Request(
-            url + "/checkpoint",
-            data=b"{}",
-            headers={"Content-Type": "application/json"},
-        )
+            url + "/checkpoint", data=b"{}", headers=headers)
         with urllib.request.urlopen(request, timeout=10) as response:
             return {"checkpoint": response.status}
     except Exception as error:
-        return {"checkpoint": f"failed: {error}"}
+        print(f"model-manager: agent checkpoint failed: {error!r}",
+              file=sys.stderr, flush=True)
+        return {"checkpoint": "failed"}

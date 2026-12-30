@@ -1,5 +1,6 @@
 """Memory scan tool: what is in memory right now."""
 import subprocess
+import sys
 
 
 def _run(command):
@@ -24,7 +25,9 @@ def scan_memory(engines_state):
             "--format=csv,noheader",
         ])
     except Exception as error:
-        report["vram_error"] = str(error)
+        print(f"model-manager: vram scan failed: {error!r}",
+              file=sys.stderr, flush=True)
+        report["vram_error"] = "unavailable"
 
     try:
         with open("/proc/meminfo", encoding="utf-8") as f:
@@ -39,7 +42,9 @@ def scan_memory(engines_state):
             if key in info
         }
     except Exception as error:
-        report["ram_error"] = str(error)
+        print(f"model-manager: ram scan failed: {error!r}",
+              file=sys.stderr, flush=True)
+        report["ram_error"] = "unavailable"
 
     report["engines"] = engines_state
     return report
