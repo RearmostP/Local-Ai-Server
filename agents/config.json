@@ -33,5 +33,6 @@
       "model": "basalt-qwen4"
     }
   ],
-  "max_tool_rounds": 12
+  "max_tool_rounds": 12,
+  "attachments_dir": "/srv/ai/workspace/attachments"
 }

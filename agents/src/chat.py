@@ -12,6 +12,7 @@ import json
 import os
 import urllib.request
 
+import attachments as attachments_lib
 import tools_client
 from prompt import build_prompt
 from workspace import append_session, ensure_workspace, load_session
@@ -45,7 +46,11 @@ def ask_brain(config, definition, messages, tools):
         return json.loads(response.read())
 
 
-def chat(config, registry, agent_id, session_id, text, root=False):
+
+
+
+def chat(config, registry, agent_id, session_id, text, root=False,
+         attachment=None):
     # Root is a per-chat switch from the interface. It flows to the
     # tools service with every tool call. It is not operating
     # system root access.
@@ -54,10 +59,29 @@ def chat(config, registry, agent_id, session_id, text, root=False):
         return {"error": f"unknown agent: {agent_id}"}
 
     workspace = ensure_workspace(workspace_of(config, definition))
-    append_session(workspace, session_id, {"role": "user", "content": text})
+
+    # Save the attachment to disk first, so the path is in the message
+    # and the agent can read the file with tools later.
+    saved = attachments_lib.save_attachment(config, workspace, attachment)
+    attach_part = attachments_lib.describe(attachment, saved)
+    user_content = f"{text}\n{attach_part}".strip() if attach_part else text
+
+    # Session stays plain text: no base64 in the jsonl history.
+    append_session(workspace, session_id,
+                    {"role": "user", "content": user_content})
     session = load_session(workspace, session_id)
     built = build_prompt(workspace, session)
     messages = built["messages"]
+
+    # Vision: only the current (last) user message gets the image as a
+    # content list. Old history stays text. Done after build_prompt so
+    # layers and prompt building are untouched.
+    vision = attachments_lib.vision_message(attachment, user_content)
+    if vision:
+        for index in range(len(messages) - 1, -1, -1):
+            if messages[index].get("role") == "user":
+                messages[index] = {"role": "user", "content": vision}
+                break
 
     tools = tools_client.definitions(config, definition.get("tools", []))
     if tools:
