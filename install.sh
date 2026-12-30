@@ -17,7 +17,10 @@
 #   config/     system.json, engines.json, secrets.json (600)
 #   engines/    basalt/, ollama/ (downloaded binaries, no models)
 #   models/     basalt/, ollama/ (weights placeholder, not in git)
-#   4. Creates workspace directories and the seed agents.
+#   4. Creates workspace directories and the seed agents. The
+#      seed list has one source: config/system.json "agents"
+#      (the existing install's config when there is one, else
+#      the repo template); this script keeps no copy of it.
 #   5. Generates config/secrets.json (600) if missing, migrating
 #      legacy token files when they exist. Then prompts (hidden
 #      input) for a Tailscale auth key; Enter skips, and
@@ -72,7 +75,7 @@ OLLAMA_START_CMD="${OLLAMA_START_CMD:-}"
 OLLAMA_STOP_CMD="${OLLAMA_STOP_CMD:-}"
 
 usage() {
-  sed -n '2,39p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  sed -n '2,42p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
   cat <<'EOF'
 
 Options:
@@ -277,7 +280,7 @@ copy_services() {
 }
 
 create_directories() {
-  local dir agent
+  local dir
   for dir in services workspace workspace/agents \
              data data/checkpoints data/tailnet \
              logs logs/model-manager logs/agents logs/tools logs/web logs/tailnet \
@@ -285,22 +288,81 @@ create_directories() {
              models models/basalt models/ollama; do
     run mkdir -p "$PREFIX/$dir"
   done
-  # Seed agents: general, code, search, consult. Each is a
-  # separate personality with its own folder. Files are created
-  # only if missing: an install never overwrites memory.
-  for agent in general code search consult; do
-    run mkdir -p "$PREFIX/workspace/agents/$agent/conversations" \
-                 "$PREFIX/workspace/agents/$agent/workspace"
-  done
-  if [ "$DRY_RUN" -eq 0 ]; then
-    PREFIX="$PREFIX" SOURCE_DIR="$SCRIPT_DIR" python3 - <<'PYEOF'
-import json, os
+  # Seed agents come from config/system.json "agents" -- the
+  # single source of the seed list. An existing install's config
+  # wins (write_configs preserves it exactly); a new install
+  # reads the repo template that write_configs will copy in.
+  # Each seed is a separate personality with its own folder:
+  # personality.md copied from agents/templates/<id>.md when the
+  # template exists, memory.md and agent.json (id, name,
+  # root_capable, tool_profile, read_scope) created only if
+  # missing. An install never overwrites personality or memory,
+  # and never rewrites an existing agent.json: a key already
+  # there wins over the seed (see agents/src/registry.py), a
+  # missing key falls back to the seed definition.
+  PREFIX="$PREFIX" SOURCE_DIR="$SCRIPT_DIR" DRY_RUN="$DRY_RUN" \
+    python3 - <<'PYEOF'
+import json, os, re, sys
 prefix = os.environ["PREFIX"]
 source = os.environ["SOURCE_DIR"]
-seeds = [("general", "כללי", True), ("code", "קוד", True),
-         ("search", "חיפוש", False), ("consult", "התייעצות", False)]
-for agent_id, name, root_capable in seeds:
-    home = os.path.join(prefix, "workspace", "agents", agent_id)
+dry_run = os.environ["DRY_RUN"] == "1"
+
+installed_config = os.path.join(prefix, "config", "system.json")
+config_path = installed_config if os.path.isfile(installed_config) \
+    else os.path.join(source, "config", "system.json")
+try:
+    with open(config_path, encoding="utf-8") as f:
+        system = json.load(f)
+except (OSError, ValueError) as error:
+    sys.exit(f"seed agents: cannot read {config_path}: {error}")
+seeds = system.get("agents")
+if not isinstance(seeds, list):
+    sys.exit(f"seed agents: {config_path} has no agents list")
+
+paths = system.get("paths") or {}
+agents_home = paths.get("agents_home") or os.path.join(
+    "workspace", "agents")
+if not os.path.isabs(agents_home):
+    agents_home = os.path.join(prefix, agents_home)
+
+seen = set()
+for definition in seeds:
+    if not isinstance(definition, dict):
+        sys.exit("seed agents: every agents entry must be an object")
+    agent_id = definition.get("id")
+    if not isinstance(agent_id, str) or not re.fullmatch(
+            r"[A-Za-z0-9_-]+", agent_id):
+        sys.exit(f"seed agents: invalid agent id {agent_id!r}")
+    if agent_id in seen:
+        sys.exit(f"seed agents: duplicate agent id {agent_id}")
+    seen.add(agent_id)
+    name = definition.get("name") or agent_id
+    root_capable = definition.get("root_capable", False)
+    tool_profile = definition.get("tool_profile", "standard")
+    read_scope = definition.get("read_scope", "sandbox")
+    if not isinstance(root_capable, bool):
+        sys.exit(f"seed agent {agent_id}: root_capable must be "
+                 "true or false")
+    if tool_profile not in ("standard", "readonly"):
+        sys.exit(f"seed agent {agent_id}: unknown tool_profile "
+                 f"{tool_profile!r}")
+    if read_scope not in ("sandbox", "system"):
+        sys.exit(f"seed agent {agent_id}: unknown read_scope "
+                 f"{read_scope!r}")
+    if read_scope == "system" and tool_profile != "readonly":
+        sys.exit(f"seed agent {agent_id}: read_scope system "
+                 "requires tool_profile readonly")
+    home = definition.get("home_dir") or os.path.join(
+        agents_home, agent_id)
+    if not os.path.isabs(home):
+        home = os.path.join(prefix, home)
+    label = f"seed agent {agent_id} ({tool_profile}/{read_scope})"
+    if dry_run:
+        print(f"DRY-RUN: {label}: create missing files in {home}")
+        continue
+    print(f"{label}: {home}")
+    os.makedirs(os.path.join(home, "conversations"), exist_ok=True)
+    os.makedirs(os.path.join(home, "workspace"), exist_ok=True)
     personality = os.path.join(home, "personality.md")
     if not os.path.exists(personality):
         template = os.path.join(source, "agents", "templates",
@@ -319,11 +381,12 @@ for agent_id, name, root_capable in seeds:
     if not os.path.exists(meta):
         with open(meta, "w", encoding="utf-8") as f:
             json.dump({"id": agent_id, "name": name,
-                       "root_capable": root_capable},
+                       "root_capable": root_capable,
+                       "tool_profile": tool_profile,
+                       "read_scope": read_scope},
                       f, ensure_ascii=False, indent=2)
             f.write(chr(10))
 PYEOF
-  fi
 }
 
 create_secrets() {
@@ -501,9 +564,12 @@ system = load_template("system.json")
 system["ports"] = {"model-manager": base, "agents": base + 1,
                    "web": base + 2, "tools": base + 3}
 # Paths stay relative to the prefix (system root). Seed agents
-# from the template; all may use all tools, permission level
-# differs per agent. Root is a per-chat switch, not an agent.
-# No agent names a model: the brain is interchangeable.
+# come from this same template's "agents" list (the single
+# source create_directories already read): per-agent
+# root_capable, tool_profile (standard/readonly) and read_scope
+# (sandbox/system, readonly only). Root is a per-chat switch,
+# not an agent. No agent names a model: the brain is
+# interchangeable.
 save("system.json", system)
 
 engines = load_template("engines.json")
