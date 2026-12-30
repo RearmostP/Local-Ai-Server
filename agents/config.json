@@ -3,6 +3,8 @@
   "model_manager_url": "http://127.0.0.1:18110",
   "port": 18111,
   "tools_url": "http://127.0.0.1:18113",
+  "internal_token_file": "../.internal-token",
+  "root_token_file": "../.root-token",
   "agents": [
     {
       "id": "adam",
@@ -19,7 +21,8 @@
         "web_search",
         "web_fetch"
       ],
-      "model": "basalt-qwen4"
+      "model": "basalt-qwen4",
+      "root_capable": true
     },
     {
       "id": "root",
@@ -34,5 +37,10 @@
     }
   ],
   "max_tool_rounds": 12,
-  "attachments_dir": "/srv/ai/workspace/attachments"
+  "prompt_budget_chars": 200000,
+  "attachments_dir": "/srv/ai/workspace/attachments",
+  "chat_timeout_seconds": 900,
+  "tool_result_max_chars": 14000,
+  "attachment_retention_days": 30,
+  "attachment_max_files": 200
 }

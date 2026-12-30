@@ -6,6 +6,18 @@ unique with a timestamp, keeps the original extension, and never
 overwrites an existing file. The brain gets a text block with name,
 type, size and the saved full path — plus inline content for text
 files, truncated like the interface already truncates.
+
+Limits are enforced here on the server, not only in the interface:
+at most 2MB decoded (the interface limit), base64 and field types
+validated, and invalid input raises ValueError, which the server
+turns into HTTP 400. Files land in a per-agent subdirectory of
+attachments_dir, so agents do not share one flat folder; older
+files saved in the flat folder stay readable by their full path,
+which is what the session history records. On every save, files
+older than attachment_retention_days (default 30) are deleted and
+each agent folder is capped at attachment_max_files (default 200),
+oldest first; the message to the brain quotes those configured
+values, not hard-coded ones.
 """
 import base64
 import binascii
@@ -15,22 +27,45 @@ import time
 import uuid
 
 INLINE_LIMIT = 50000  # same limit the interface cuts text at
+MAX_ATTACHMENT_BYTES = 2 * 1024 * 1024  # same cap the interface shows
+RETENTION_DAYS = 30
+MAX_FILES_PER_AGENT = 200
 
-# Extensions we treat as readable text (inline in the message too).
-TEXT_EXTENSIONS = {
-    "txt", "md", "py", "js", "ts", "json", "csv", "tsv", "html",
-    "htm", "css", "xml", "yaml", "yml", "sh", "log", "ini", "toml",
-    "c", "h", "cpp", "go", "rs", "rb", "php", "sql", "conf",
-}
 IMAGE_EXTENSIONS = {"png", "jpg", "jpeg", "webp", "gif"}
 IMAGE_MIMES = {"png": "image/png", "jpg": "image/jpeg",
                "jpeg": "image/jpeg", "webp": "image/webp",
                "gif": "image/gif"}
 
 
-def attachments_dir(config, workspace):
-    """Configured dir, or a sane default next to the agent workspace."""
-    return config.get("attachments_dir") or os.path.join(workspace, "attachments")
+def retention_days(config):
+    try:
+        return float(config.get("attachment_retention_days", RETENTION_DAYS))
+    except (TypeError, ValueError, AttributeError):
+        return float(RETENTION_DAYS)
+
+
+def max_files(config):
+    try:
+        return int(config.get("attachment_max_files", MAX_FILES_PER_AGENT))
+    except (TypeError, ValueError, AttributeError):
+        return MAX_FILES_PER_AGENT
+
+
+def _format_number(value):
+    return str(int(value)) if float(value).is_integer() else str(value)
+
+
+def attachments_dir(config, workspace, agent_id=None):
+    """Configured base dir, or a default next to the agent workspace.
+
+    With an agent id, that agent's own subdirectory of the base.
+    """
+    base = config.get("attachments_dir") or os.path.join(workspace, "attachments")
+    if agent_id:
+        safe = "".join(c for c in str(agent_id) if c.isalnum() or c in "-_")
+        if safe:
+            return os.path.join(base, safe)
+    return base
 
 
 def safe_name(name):
@@ -42,64 +77,135 @@ def safe_name(name):
 
 def extension_of(attachment):
     name = attachment.get("name", "")
+    if not isinstance(name, str):
+        return ""
     _, ext = os.path.splitext(name)
     return ext.lstrip(".").lower() if ext else ""
 
 
-def is_text(attachment):
-    kind = attachment.get("type") or ""
-    return (kind.startswith("text/") or kind == "application/json"
-            or extension_of(attachment) in TEXT_EXTENSIONS)
-
-
 def is_image(attachment):
     kind = attachment.get("type") or ""
-    return kind.startswith("image/") or extension_of(attachment) in IMAGE_EXTENSIONS
+    return ((isinstance(kind, str) and kind.startswith("image/"))
+            or extension_of(attachment) in IMAGE_EXTENSIONS)
 
 
 def image_mime(attachment):
     kind = attachment.get("type") or ""
-    if kind.startswith("image/"):
+    if isinstance(kind, str) and kind.startswith("image/"):
         return kind
     return IMAGE_MIMES.get(extension_of(attachment), "image/png")
 
 
-def save_attachment(config, workspace, attachment):
-    """Save the attachment to disk. Returns {"path", ...} or None.
-
-    Never overwrites: the file name carries a timestamp and a uuid.
-    """
-    if not attachment:
-        return None
+def _decode(attachment):
+    """Validated attachment bytes, or raise ValueError (-> HTTP 400)."""
+    for field in ("name", "type"):
+        value = attachment.get(field)
+        if value is not None and not isinstance(value, str):
+            raise ValueError(f"attachment {field} must be a string")
     content_base64 = attachment.get("content_base64")
     content_text = attachment.get("content_text")
-    if content_base64:
+    if content_base64 is not None:
+        if not isinstance(content_base64, str):
+            raise ValueError("attachment content_base64 must be a string")
+        compact = "".join(content_base64.split())
+        # Reject by encoded length before decoding a huge payload.
+        if len(compact) > (MAX_ATTACHMENT_BYTES * 4 // 3) + 8:
+            raise ValueError("attachment too large (max 2MB)")
         try:
-            data = base64.b64decode(content_base64, validate=False)
+            data = base64.b64decode(compact, validate=True)
         except (binascii.Error, ValueError):
-            return None
+            raise ValueError("attachment content_base64 is not valid base64")
     elif content_text is not None:
-        data = str(content_text).encode("utf-8")
+        if not isinstance(content_text, str):
+            raise ValueError("attachment content_text must be a string")
+        data = content_text.encode("utf-8")
     else:
-        return None
+        raise ValueError("attachment has no content")
+    if len(data) > MAX_ATTACHMENT_BYTES:
+        raise ValueError("attachment too large (max 2MB)")
+    return data
 
-    directory = attachments_dir(config, workspace)
+
+def _cleanup(directory, config, cap_count):
+    """Delete old files in one folder; never raise on cleanup."""
+    cutoff = time.time() - retention_days(config) * 86400
+    try:
+        names = os.listdir(directory)
+    except OSError:
+        return
+    files = []
+    for name in names:
+        path = os.path.join(directory, name)
+        try:
+            if os.path.isfile(path):
+                files.append((os.path.getmtime(path), path))
+        except OSError:
+            continue
+    files.sort()  # oldest first
+    keep = []
+    for mtime, path in files:
+        if mtime < cutoff:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        else:
+            keep.append(path)
+    if cap_count:
+        cap = max_files(config)
+        # Room for the file about to be saved.
+        for path in keep[:max(0, len(keep) - (cap - 1))]:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+
+
+def save_attachment(config, workspace, attachment, agent_id=None):
+    """Save the attachment to disk. Returns {"path", ...} or None.
+
+    Raises ValueError on invalid or oversized input. Never
+    overwrites: the file name carries a timestamp and a uuid.
+    """
+    if attachment is None:
+        return None
+    if not isinstance(attachment, dict):
+        raise ValueError("attachment must be an object")
+    if not attachment:
+        return None
+    data = _decode(attachment)
+
+    base = attachments_dir(config, workspace)
+    directory = attachments_dir(config, workspace, agent_id)
     os.makedirs(directory, exist_ok=True)
+    # Per-agent folder: age + count cap. Legacy flat folder: age
+    # only, so pre-separation files eventually expire too.
+    _cleanup(directory, config, cap_count=True)
+    if os.path.realpath(directory) != os.path.realpath(base):
+        _cleanup(base, config, cap_count=False)
+
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    stem = os.path.splitext(safe_name(attachment.get("name")))[0]
-    ext = os.path.splitext(safe_name(attachment.get("name")))[1]
+    stem, ext = os.path.splitext(safe_name(attachment.get("name")))
     # Unique, readable, and collision-safe: retry with a new uuid.
     while True:
         file_name = f"{stamp}-{uuid.uuid4().hex[:8]}-{stem}{ext}"
         path = os.path.join(directory, file_name)
         if not os.path.exists(path):
             break
-    with open(path, "wb") as f:
-        f.write(data)
-    return {"path": path}
+    try:
+        with open(path, "wb") as f:
+            f.write(data)
+    except OSError:
+        # No partial orphan left for retention cleanup to find.
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        raise
+    return {"path": path, "size": len(data)}
 
 
-def describe(attachment, saved):
+def describe(config, attachment, saved):
     """The text block the brain sees: name, type, size, saved path.
 
     Text files also carry inline content (truncated). PDF gets an
@@ -110,15 +216,19 @@ def describe(attachment, saved):
         return ""
     name = attachment.get("name", "?")
     kind = attachment.get("type") or "לא ידוע"
-    size = attachment.get("size", 0)
+    size = (saved or {}).get("size", attachment.get("size", 0))
     path = (saved or {}).get("path", "?")
     head = (f"[קובץ מצורף '{name}' (סוג {kind}, גודל {size} בתים) — "
-            f"שמור בנתיב: {path}]")
+            f"שמור בנתיב: {path}. העותק זמני: נמחק אחרי "
+            f"{_format_number(retention_days(config))} יום או מעל "
+            f"{max_files(config)} "
+            f"קבצים לאג'נט, אז נתיב ישן בהיסטוריה עלול לא "
+            f"להיות קיים יותר.]")
 
     content_text = attachment.get("content_text")
-    if content_text:
+    if isinstance(content_text, str) and content_text:
         # Text/code/markdown/json/csv: inline + path.
-        return f"{head}\n[תוכן הקובץ המצורף:]\n{content_text}\n[/תוכן הקובץ]"
+        return f"{head}\n[תוכן הקובץ המצורף:]\n{content_text[:INLINE_LIMIT]}\n[/תוכן הקובץ]"
 
     if kind == "application/pdf" or extension_of(attachment) == "pdf":
         return (f"{head}\n[PDF: אין במערכת כלי חילוץ טקסט PDF "
@@ -138,13 +248,14 @@ def vision_message(attachment, text_block):
     """OpenAI-style content list for image attachments (Basalt supports it).
 
     Returns None when the attachment is not an image with base64.
+    The base64 was already validated and size-capped on save.
     """
-    if not attachment or not attachment.get("content_base64"):
+    if not attachment or not isinstance(attachment.get("content_base64"), str):
         return None
-    if not is_image(attachment):
+    if not attachment["content_base64"] or not is_image(attachment):
         return None
-    data_url = (f"data:{image_mime(attachment)};base64,"
-                f"{attachment['content_base64']}")
+    compact = "".join(attachment["content_base64"].split())
+    data_url = f"data:{image_mime(attachment)};base64,{compact}"
     return [
         {"type": "text", "text": text_block},
         {"type": "image_url", "image_url": {"url": data_url}},
