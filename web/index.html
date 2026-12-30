@@ -2,8 +2,10 @@
 <html lang="he" dir="rtl">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Local AI Panel</title>
+  <!-- השרת מחליף את ה-placeholder בטוקן CSRF; js/api.js שולח אותו ב-POST -->
+  <meta name="csrf-token" content="__CSRF_TOKEN__" />
   <!-- ממשק סופי מחובר למערכת. בלי תלויות חיצוניות. -->
   <link rel="stylesheet" href="css/base.css" />
   <link rel="stylesheet" href="css/sidebar.css" />
@@ -280,7 +282,7 @@
           <div class="card loaded-row">
             <div>
               <div class="row-sub">מודל טעון כרגע ב-VRAM</div>
-              <div id="activeModelName" class="loaded-name mono">qwen4:35b-a3b-q4_K_M</div>
+              <div id="activeModelName" class="loaded-name mono">—</div>
             </div>
             <button id="unloadBtn" onclick="unloadModel()" class="unload-btn">
               Unload
@@ -289,14 +291,7 @@
 
           <div class="group divided">
             <div class="models-head">מודלים זמינים לטעינה</div>
-            <div class="model-row">
-              <div class="model-name mono">qwen4:35b-a3b-q4_K_M</div>
-              <button onclick="loadModel('qwen4:35b-a3b-q4_K_M')" class="load-btn">Load</button>
-            </div>
-            <div class="model-row">
-              <div class="model-name mono">qwen3-coder:30b-a3b-q3_K_M</div>
-              <button onclick="loadModel('qwen3-coder:30b-a3b-q3_K_M')" class="load-btn">Load</button>
-            </div>
+            <div id="modelList"></div>
           </div>
         </div>
 

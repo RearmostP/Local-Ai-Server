@@ -2,7 +2,10 @@
    קודם בורחים מ-HTML, ורק אז בונים תגיות בטוחות משלנו. */
 
 function escMd(s) {
+  /* תווי הבקרה \u0001/\u0002 הם ה-placeholders של inlineMd; מסירים
+     אותם מהקלט כדי שטקסט זר לא יתחזה ל-placeholder */
   return String(s)
+    .replace(/[\u0001\u0002]/g, '')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -130,7 +133,8 @@ function isBlockStart(lines, i) {
 }
 
 function markdown(text) {
-  const lines = String(text == null ? '' : text).replace(/\r\n?/g, '\n').split('\n');
+  const lines = String(text == null ? '' : text)
+    .replace(/[\u0001\u0002]/g, '').replace(/\r\n?/g, '\n').split('\n');
   let html = '';
   let i = 0;
 

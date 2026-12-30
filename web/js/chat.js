@@ -64,9 +64,21 @@ function handleFileAttach(e) {
     r.readAsDataURL(f);
   }
 }
+function restoreInput(rawText, att) {
+  /* כשל שליחה: הטקסט והקובץ חוזרים לשדה, לא צריך להקליד/לצרף שוב */
+  const input = document.getElementById('promptInput');
+  if (!input.value) input.value = rawText;
+  if (att && !AppState.attachment) {
+    AppState.attachment = att;
+    document.getElementById('attachName').textContent =
+      '📎 ' + att.name + ' · ' + fmtSize(att.size);
+    document.getElementById('attachChip').classList.remove('hidden');
+  }
+}
 async function sendMessage() {
   const input = document.getElementById('promptInput');
-  const text = input.value.trim();
+  const rawText = input.value;
+  const text = rawText.trim();
   const att = AppState.attachment;
   if ((!text && !att) || AppState.sending) return;
   AppState.sending = true;
@@ -95,14 +107,21 @@ async function sendMessage() {
     thought.className = 'msg-wrap thought-line';
     thought.textContent = 'Thought for ' + secs + 's';
     c.appendChild(thought);
-    if (data.reply) addAgentMessage(data.reply);
-    else addAgentMessage('לא התקבלה תשובה מהאג׳נט. ' + (data.error || 'נסה שוב.'));
+    if (data.reply) {
+      addAgentMessage(data.reply);
+      loadHistory();
+    } else {
+      restoreInput(rawText, att);
+      addAgentMessage('לא התקבלה תשובה מהאג׳נט. ' + (data.error || 'נסה שוב.') +
+        ' הטקסט והקובץ הוחזרו לשדה.');
+    }
   } catch (err) {
     thinking.remove();
-    addAgentMessage('החיבור לשרת נכשל. בדוק ש-Tailscale דלוק ונסה שוב.');
+    restoreInput(rawText, att);
+    addAgentMessage('החיבור לשרת נכשל. בדוק ש-Tailscale דלוק ונסה שוב.' +
+      ' הטקסט והקובץ הוחזרו לשדה.');
   } finally {
     AppState.sending = false;
-    loadHistory();
   }
 }
 /* היסטוריה אמיתית מה-sessions של האג'נט */

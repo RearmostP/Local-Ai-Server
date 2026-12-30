@@ -10,5 +10,7 @@ const AppState = {
   attachment: null,
   sending: false,
   engines: {},
+  engineBusy: false,
+  selectedEngine: null,
 };
 const isMobile = () => window.innerWidth < 768;
