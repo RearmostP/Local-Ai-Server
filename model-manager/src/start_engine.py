@@ -156,7 +156,8 @@ class StartMixin:
         return base[:-len(".basalt")] if base.endswith(".basalt") \
             else base
 
-    def _validate_model(self, name, model, up, resident, models):
+    def _validate_model(self, name, model, up, resident, models,
+                        loaded=()):
         """Error dict for an unsupported model request, else None.
 
         Runs before the never-together guard, so a bad request
@@ -170,12 +171,13 @@ class StartMixin:
         if name == "ollama":
             # Only validate against a live list; when Ollama is
             # down the start loop validates once it answers.
-            if up and model not in models:
+            if up and model not in models and model not in loaded:
                 return {"engine": name, "state": state,
                         "error": "model not available in Ollama"}
             return None
         if name == "basalt":
-            supported = {self._configured_model(name), resident}
+            supported = {self._configured_model(name), resident,
+                         *loaded}
             if model in supported:
                 return None
             return {"engine": name, "state": state,
@@ -216,7 +218,9 @@ class StartMixin:
         self.refresh(force=True)
         entry = self.state[name]
         result = {"engine": name, "state": entry["state"],
-                  "model": entry["model"]}
+                  "model": entry["model"],
+                  "loaded_models": list(
+                      entry.get("loaded_models") or [])}
         if entry["state"] != "loaded":
             result["error"] = f"{name} is not loaded after start"
         return result
@@ -225,9 +229,9 @@ class StartMixin:
         if self.definitions[name].get("disabled"):
             return {"engine": name, "state": "disabled",
                     "error": f"{name} is disabled in config"}
-        up, resident, models = self.probe(name)
+        up, resident, models, loaded = self.probe(name)
         invalid = self._validate_model(name, model, up, resident,
-                                       models)
+                                       models, loaded)
         if invalid:
             return invalid
         stopped_partner = []
@@ -254,8 +258,10 @@ class StartMixin:
         # (time passed, state may have changed); otherwise the
         # probe above is still current.
         if stopped_partner:
-            up, resident, models = self.probe(name)
-        if resident and (not model or model == resident):
+            up, resident, models, loaded = self.probe(name)
+        # Already resident (any of several Ollama models, not
+        # only the first): nothing to load again.
+        if resident and (not model or model in loaded):
             exposed = self._refuse_if_exposed(name, generation)
             if exposed:
                 return exposed
@@ -369,7 +375,7 @@ class StartMixin:
                 self._superseded_cleanup(name, generation)
                 return {"engine": name, "state": "off",
                         "error": "superseded by a newer request"}
-            up, resident, models = self.probe(name)
+            up, resident, models, loaded = self.probe(name)
             proc = self.state[name].get("proc")
             returncode = proc.poll() if proc is not None else None
             if returncode is not None and not resident:
@@ -386,7 +392,7 @@ class StartMixin:
                     name, model, models, generation)
                 if result is not None:
                     return result
-                up, resident, models = self.probe(name)
+                up, resident, models, loaded = self.probe(name)
             if resident or (name == "comfyui" and up):
                 exposed = self._refuse_if_exposed(name, generation)
                 if exposed:

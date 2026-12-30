@@ -145,6 +145,7 @@ class StopMixin:
         self.state[name]["state"] = "disabled" if disabled else "off"
         self.state[name]["up"] = False
         self.state[name]["model"] = None
+        self.state[name]["loaded_models"] = []
         self.state[name]["local_only"] = None
         with self.state_lock:
             self._loading_owner.pop(name, None)

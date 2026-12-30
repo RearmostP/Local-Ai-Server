@@ -156,6 +156,11 @@ class CancellationRegistry:
         with self._lock:
             self._cleanup_locked()
             token = self._active.get(request_id)
+            # Capture "was active" under the lock: reading
+            # self._active after releasing it races with the
+            # turn unregistering, and the report could claim
+            # inactive for a request this call just stopped.
+            active_found = token is not None
             if token is not None:
                 if not self._metadata_matches(token, metadata):
                     return False, False
@@ -170,7 +175,7 @@ class CancellationRegistry:
                     self._tombstones[request_id] = (
                         token, time.monotonic() + TOMBSTONE_SECONDS)
         token.cancel()
-        return token.request_id in self._active, True
+        return active_found, True
 
 
 def _close_connection(connection):
