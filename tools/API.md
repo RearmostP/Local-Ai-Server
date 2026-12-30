@@ -12,11 +12,13 @@ POST דורש `Content-Type: application/json` (אחרת 415), גוף עד 10MB 
 
 - `GET /status` — כלים, תיקיות מורשות, רמות הרשאה.
 - `GET /tools` — הגדרות כלים למוח, פורמט function של OpenAI.
-- `POST /call` — `{"agent", "root", "tool", "arguments"}` מחזיר `{"ok": true, "result"}` או `{"ok": false, "error"}`.
+- `POST /call` — `{"agent", "session", "root", "tool", "arguments"}` מחזיר `{"ok": true, "result"}` או `{"ok": false, "error"}`.
 
 כלים: read_file, write_file, edit_file, list_dir, exec, web_search, web_fetch. אין כלי מחיקה כרגע.
 
-הרשאות נאכפות כאן, לא באג'נט. בלי root כל נתיב חייב להיפתר בתוך allowed_dirs אחרי פתרון `..` וקישורים סמליים. עם root (מאומת בטוקן), allowed_dirs לא חל. root הוא מתג בשיחה, לא משתמש root של מערכת ההפעלה. רמות ב־config: always, allowed_dir, root, disabled (כיבוי כלי, גם עם root; כלי מושבת גם לא מוצג ב־`/tools`) — כרגע exec הוא allowed_dir. תוצאות נחתכות ל־result_limit_chars. כל קריאה נרשמת ל־log_file: מי, כלי, root, `outcome` (approved / rejected / error / root_denied / unauthorized / unknown_tool), תקציר. שדה `approved` הישן נשמר ומשמעותו outcome=approved בלבד — שגיאת כלי לא נרשמת כמאושרת.
+הרשאות נאכפות כאן, לא באג'נט. בלי root כל נתיב חייב להיפתר בתוך allowed_dirs אחרי פתרון `..` וקישורים סמליים. עם root (מאומת בטוקן, ורק לאג'נט `root_capable`), allowed_dirs לא חל — חוץ מפרופיל `readonly`, שהוא תקרה גם מול root (ראו למטה). root הוא מתג בשיחה, לא משתמש root של מערכת ההפעלה.
+
+פרופיל כלים פר־אג'נט נאכף כאן: `tool_profile: standard` הוא כל הכלים לפי רמות ה־config; `tool_profile: readonly` הוא רק `read_file` ו־`list_dir` — `write_file`/`edit_file`/`exec`/`web_search`/`web_fetch` נדחים כאן גם עם root תקף. פרופיל לא מוכר נכשל סגור וכל קריאה של האג'נט נדחית. עם `readonly` אפשר גם `read_scope: system`: קריאה ורישום בכל עץ המערכת (שורש המערכת נגזר מה־config, ההורה של `config/`), בנתיב מוחלט או יחסי לשורש, בלי Root זמני ובלי הרחבת `allowed_dirs` זמנית — זה מצב הסקירה הרחבה הנתמך של Code Review. נתיבים רגישים נשארים בחוץ גם אז: `secrets.json` וקבצי טוקן, `.env` וחומר מפתח (`*.pem`/`*.key`/`id_rsa*`), `.git`, עצי `logs/` ו־`data/`, וכל `conversations/`/`workspace/`/`memory.md`/`checkpoint.json` של אג'נטים אחרים (הארגז וה־workspace של האג'נט עצמו נשארים נגישים כרגיל); `list_dir` בטווח הרחב גם לא מציג אותם בשם. כתיבה תמיד נשארת בארגז השיחה וב־workspace של האג'נט. `read_scope: system` בלי `readonly` נדחה (נכשל סגור, גם בטעינת config). קדימות הגדרה: מפתח ב־`agent.json` גובר על זרע `config/system.json`, מפתח חסר נופל לזרע (כך תיקיית Code Review ישנה בלי `tool_profile` מקבלת readonly מהזרע), ו־`agent.json` פגום נכשל סגור. רמות ב־config: always, allowed_dir, root, disabled (כיבוי כלי, גם עם root; כלי מושבת גם לא מוצג ב־`/tools`) — כרגע exec הוא allowed_dir. תוצאות נחתכות ל־result_limit_chars. כל קריאה נרשמת ל־log_file: מי, כלי, root, `outcome` (approved / rejected / error / root_denied / unauthorized / unknown_tool), תקציר. שדה `approved` הישן נשמר ומשמעותו outcome=approved בלבד — שגיאת כלי לא נרשמת כמאושרת.
 
 exec בלי root רץ בארגז חול bubblewrap: רק allowed_dirs כתיבה, מערכת קריאה בלבד, בלי /etc, בלי בית, בלי רשת. בדיקת תיקיית עבודה לבדה אינה גבול, כי cat מתעלם ממנה. עם root הפקודה רצה ישירות. `exec_sandbox: false` לבדו לא מוריד את הגבול: exec בלי root נדחה (fail closed) אלא אם גם `exec_unsandboxed_ack: true` הוגדר במפורש; עם ה־ack הפקודה רצה ישירות, עם אזהרה בלוג השרת בכל קריאה, אזהרה בעליית השירות, וכותרת תוצאה UNSANDBOXED. ברירת המחדל (`exec_sandbox: true`) לא השתנתה. פלט exec נקרא בזרם עד תקרה של `exec_output_limit_bytes` (ברירת מחדל 256KB ל־stdout+stderr יחד); פקודה שמציפה נהרגת בתקרה ומוחזר מה שנכנס עם הערה, וגם timeout הורג את קבוצת התהליכים ומחזיר פלט חלקי. הפלט לא צובר ב־RAM בלי גבול.
 
@@ -34,7 +36,7 @@ web_fetch ו־web_search פותרים DNS פעם אחת, דורשים שכל ה�
 סגור (`always` / `allowed_dir` / `root`) ונכשלות סגור — רמה חסרה
 או שגיאת הקלדה כמו `roo` נדחית בקריאה, ה־config נבדק בטעינה,
 והשירות לא עולה אם רמה מציינת כלי לא מוכר או לכלי מוכר אין
-רמה (כדי לכבות כלי מגדירים לו `root`). שגיאות ללקוח גנריות: בלי
+רמה (כדי לכבות כלי מגדירים לו `disabled`; `root` רק דורש טוקן). שגיאות ללקוח גנריות: בלי
 נתיבי שרת, בלי רשימת allowed_dirs ובלי URL פנימי; הפירוט המלא
 נשאר בלוג השרת בלבד, והלקוח מקבל סוג כשל (לא נמצא, אין הרשאה,
 timeout וכדומה) או הסבר בטוח שהכלי כתב במפורש. `edit_file`
@@ -72,3 +74,5 @@ this query.`) לבין כשל מנוע/רשת: כל ניסיון כושל נרש
 מ־tokens; שירות זה מכיר רק internal/root.
 
 עדכון היררכיית אג'נטים 2026-12-30: קריאת כלי נושאת גם `session`. בלי Root הגדר היא בדיוק ארגז השיחה (`conversations/<session>/files|attachments`) וה־workspace של אותו אג'נט; לא שיחה אחרת, לא אג'נט אחר, לא personality/memory. Root רק לאג'נט root_capable עם טוקן. אג'נט לא מוכר נדחה.
+
+עדכון 2026-12-30 סבב תיקוני סקירת Code Review (tools): פרופיל כלים פר־אג'נט (`tool_profile: readonly` ל־Code Review — רק `read_file`/`list_dir`, שאר הכלים נדחים כאן גם עם root) וטווח קריאה רחב נתמך (`read_scope: system`, קריאה בכל עץ המערכת חוץ מנתיבים רגישים: סודות/טוקנים, `.env`/מפתחות, `.git`, `logs/`, `data/`, שיחות/זיכרון/workspace של אג'נטים אחרים), בלי Root זמני. פרופיל/טווח לא מוכרים וצירוף `standard`+`system` נכשלים סגור, גם בוולידציית config בטעינה. קדימות `agent.json` מול זרע config כמתואר למעלה.

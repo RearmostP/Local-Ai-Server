@@ -14,7 +14,7 @@ cannot silently turn a working-dir check into the only fence.
 import os
 
 from central_config import load_central
-from permissions import VALID_LEVELS
+from permissions import READ_SCOPES, TOOL_PROFILES, VALID_LEVELS
 
 SERVICE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -79,6 +79,33 @@ def validate_config(config):
     for key in ("exec_sandbox", "exec_unsandboxed_ack"):
         if key in config and not isinstance(config[key], bool):
             raise ValueError(f"config {key} must be true or false")
+
+    # Seed agents' per-agent profile: a typo here must stop the
+    # service, not quietly turn a readonly agent standard (or
+    # widen its read scope). agent.json overrides are checked
+    # per call in permissions.scoped_config, fail closed there.
+    agents = config.get("agents", [])
+    if not isinstance(agents, list):
+        raise ValueError("config agents must be a list")
+    for definition in agents:
+        if not isinstance(definition, dict) or not definition.get("id"):
+            raise ValueError("config agents entries need an id")
+        profile = definition.get("tool_profile", "standard")
+        if profile not in TOOL_PROFILES:
+            raise ValueError(
+                f"config agent {definition['id']!r} tool_profile "
+                f"is {profile!r}; valid profiles are "
+                f"{', '.join(TOOL_PROFILES)}")
+        scope = definition.get("read_scope", "sandbox")
+        if scope not in READ_SCOPES:
+            raise ValueError(
+                f"config agent {definition['id']!r} read_scope "
+                f"is {scope!r}; valid scopes are "
+                f"{', '.join(READ_SCOPES)}")
+        if scope == "system" and profile != "readonly":
+            raise ValueError(
+                f"config agent {definition['id']!r}: read_scope "
+                "'system' requires tool_profile 'readonly'")
 
     return config
 

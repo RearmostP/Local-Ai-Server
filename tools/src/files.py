@@ -14,7 +14,8 @@ import stat
 import threading
 
 from permissions import (
-    Rejected, ToolError, allowed_dirs, open_checked, resolve_path)
+    Rejected, ToolError, allowed_dirs, inside_dirs, is_sensitive_path,
+    open_checked, resolve_path)
 
 
 MAX_LINE_BYTES = 65536
@@ -269,12 +270,22 @@ def list_dir(config, root, path="."):
 
     A broken symlink or an entry deleted between listing and stat
     is shown as unreadable, with the rest of the directory intact.
+    In a readonly agent's broad system read scope, sensitive
+    entries (secrets, logs, conversations, ...) are not even
+    named: the listing filters them out, matching read_file's
+    refusal. Inside the agent's own sandbox nothing is filtered.
     """
-    full = resolve_path(config, path or ".", root)
+    full = resolve_path(config, path or ".", root, access="read")
+    broad = not inside_dirs(full, allowed_dirs(config)) and not (
+        root and config.get("tool_profile") != "readonly")
     with os.scandir(full) as scan:
         found = sorted(scan, key=lambda entry: entry.name)
     entries = []
     for entry in found:
+        if broad and is_sensitive_path(
+                config, os.path.realpath(
+                    os.path.join(full, entry.name))):
+            continue
         try:
             if entry.is_dir():
                 entries.append(f"dir\t0\t{entry.name}")
