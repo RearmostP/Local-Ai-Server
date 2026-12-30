@@ -42,6 +42,40 @@ from tokens import check_token
 
 LOG_LOCK = threading.Lock()
 MAX_BODY_BYTES = 10 * 1024 * 1024
+# Concurrent request threads. A long exec holds its thread for up
+# to the exec timeout, so unbounded threads are unbounded work;
+# past the cap, connections wait in the listen backlog instead.
+MAX_THREADS = 32
+
+# One open append handle for the call log, reopened when the
+# path changes or the file was rotated/replaced under us.
+_LOG_HANDLE = None
+_LOG_PATH = None
+
+
+def _log_handle(path):
+    """Open append handle for path. Caller holds LOG_LOCK."""
+    global _LOG_HANDLE, _LOG_PATH
+    if _LOG_HANDLE is not None and _LOG_PATH == path:
+        try:
+            on_disk = os.stat(path)
+            opened = os.fstat(_LOG_HANDLE.fileno())
+            if (on_disk.st_dev, on_disk.st_ino) == \
+                    (opened.st_dev, opened.st_ino):
+                return _LOG_HANDLE
+        except OSError:
+            pass  # rotated away or deleted: reopen below
+    if _LOG_HANDLE is not None:
+        try:
+            _LOG_HANDLE.close()
+        except OSError:
+            pass
+        _LOG_HANDLE = None
+        _LOG_PATH = None
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    _LOG_HANDLE = open(path, "a", encoding="utf-8")
+    _LOG_PATH = path
+    return _LOG_HANDLE
 
 
 def log_call(config, agent, root, tool_name, outcome, summary):
@@ -49,8 +83,7 @@ def log_call(config, agent, root, tool_name, outcome, summary):
     if not path:
         return
     if not os.path.isabs(path):
-        path = os.path.join(config["_service_dir"], path)
-    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        path = os.path.join(config.get("_service_dir", "."), path)
     entry = {
         "time": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "agent": str(agent)[:100], "root": bool(root),
@@ -61,9 +94,11 @@ def log_call(config, agent, root, tool_name, outcome, summary):
         "outcome": outcome,
         "summary": str(summary)[:300],
     }
+    line = json.dumps(entry, ensure_ascii=False) + "\n"
     with LOG_LOCK:
-        with open(path, "a", encoding="utf-8") as f:
-            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        handle = _log_handle(path)
+        handle.write(line)
+        handle.flush()
 
 
 def _client_error(error):
@@ -237,7 +272,7 @@ def make_handler(config):
                             config.get("result_limit_chars"),
                     })
                 elif path == "/tools":
-                    self.send_json({"tools": definitions()})
+                    self.send_json({"tools": definitions(config)})
                 else:
                     self.send_json({"error": "not found"}, 404)
             except (BrokenPipeError, ConnectionResetError):
@@ -306,7 +341,9 @@ def validate_tool_levels(config):
     whitelist. Here the registry is known, so a misspelled tool
     name or a missing level stops startup instead of leaving a
     tool silently unconfigured. To disable a tool, set its level
-    to root.
+    to "disabled": check_level then refuses every call, root
+    included, and /tools stops advertising it. ("root" does not
+    disable a tool; it only requires the root token.)
     """
     levels = config.get("tool_levels", {})
     unknown = sorted(set(levels) - set(BY_NAME))
@@ -317,11 +354,56 @@ def validate_tool_levels(config):
             f"unknown={unknown} missing={missing}")
 
 
+class BoundedThreadingHTTPServer(ThreadingHTTPServer):
+    """ThreadingHTTPServer with a cap on concurrent threads.
+
+    process_request runs in the serve loop: acquiring a slot
+    there means extra connections wait in the listen backlog
+    instead of spawning unbounded threads (each possibly a
+    minutes-long exec).
+    """
+
+    daemon_threads = True
+    request_queue_size = 64
+
+    def __init__(self, *args, max_threads=MAX_THREADS, **kwargs):
+        self._thread_slots = threading.BoundedSemaphore(max_threads)
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, request, client_address):
+        self._thread_slots.acquire()
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._thread_slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._thread_slots.release()
+
+
 def serve(config):
     validate_tool_levels(config)
     port = config.get("port", 18113)
     print(f"tools on {port}: {', '.join(BY_NAME)}", flush=True)
     print(f"allowed dirs: {allowed_dirs(config)}", flush=True)
-    server = ThreadingHTTPServer(
+    if not config.get("exec_sandbox", True):
+        # Loud at startup, whichever way it resolves per call
+        # (see shell.py): refused without the ack, direct and
+        # warned per call with it. Never a silent boundary drop.
+        if config.get("exec_unsandboxed_ack", False) is True:
+            print("WARNING: exec_sandbox=false with "
+                  "exec_unsandboxed_ack=true: non-root exec runs "
+                  "direct, UNSANDBOXED, with only the working-dir "
+                  "check", file=sys.stderr, flush=True)
+        else:
+            print("WARNING: exec_sandbox=false without "
+                  "exec_unsandboxed_ack=true: non-root exec will "
+                  "be refused (fail closed)",
+                  file=sys.stderr, flush=True)
+    server = BoundedThreadingHTTPServer(
         ("127.0.0.1", port), make_handler(config))
     server.serve_forever()

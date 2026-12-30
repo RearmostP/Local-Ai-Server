@@ -15,6 +15,11 @@ Host header carries the original hostname, so virtual hosting and
 cert checks behave exactly as with a normal connection; only the
 address dialed is pinned. Each redirect hop is resolved, validated
 and pinned again from scratch.
+
+web_search distinguishes "the engine answered and found nothing"
+from "the engine did not answer": failures are logged to stderr
+per attempt and raised as an error after the retries, never
+returned as a fake "No results" the brain would read as fact.
 """
 import html
 import http.client
@@ -22,11 +27,12 @@ import ipaddress
 import re
 import socket
 import ssl
+import sys
 import urllib.parse
 
 from permissions import ToolError
 
-# Defaults for the web limits; config.json overrides each one, so
+# Defaults for the web limits; system.json overrides each one, so
 # tuning them never needs a code change.
 DEFAULT_SEARCH_MAX_BYTES = 2_000_000
 DEFAULT_FETCH_MAX_BYTES = 3_000_000
@@ -190,6 +196,17 @@ def fetch_bytes(url, limit, accept="*/*", data=None, extra_headers=None,
     raise ToolError("too many redirects")
 
 
+def _no_results_page(page):
+    """True when the engine answered and explicitly found nothing.
+
+    DuckDuckGo's HTML page says so in words; a block/challenge
+    page (the intermittent 202) contains neither results nor
+    this text, which is how the two are told apart.
+    """
+    lowered = page.lower()
+    return "no results" in lowered or "no-result" in lowered
+
+
 def web_search(config, root, query):
     # DuckDuckGo intermittently answers 202 from this network, so
     # retry a few times alternating user agents and GET/POST. The
@@ -209,6 +226,8 @@ def web_search(config, root, query):
     max_results = _config_limit(
         config, "web_search_max_results", DEFAULT_SEARCH_MAX_RESULTS)
     page = ""
+    last_error = None
+    engine_answered = False
     for i in range(attempts):
         headers = {"User-Agent": uas[i % len(uas)]}
         try:
@@ -229,9 +248,16 @@ def web_search(config, root, query):
                     limit, "text/html", extra_headers=headers,
                     timeout=timeout, max_redirects=max_redirects)
             page = data.decode("utf-8", "replace")
-        except Exception:
+            engine_answered = True
+        except Exception as error:
+            # Logged, not swallowed: DNS down, a bad config or a
+            # timeout must not come back as "No results".
+            last_error = error
             page = ""
-        if "result__a" in page:
+            print(f"web_search attempt {i + 1}/{attempts} failed: "
+                  f"{type(error).__name__}: {error}",
+                  file=sys.stderr, flush=True)
+        if "result__a" in page or _no_results_page(page):
             break
     results = []
     for m in re.finditer(
@@ -246,7 +272,25 @@ def web_search(config, root, query):
         results.append(f"- {title}\n  {link}\n  {snippet}")
         if len(results) >= max_results:
             break
-    return "\n".join(results) if results else "No results (search engine did not answer)."
+    if results:
+        return "\n".join(results)
+    if _no_results_page(page):
+        return "No results for this query."
+    if not engine_answered and last_error is not None:
+        # Every attempt failed. Surface it: ToolError messages are
+        # written client-safe (HTTP status, refusal reason); any
+        # other exception keeps its type so server.py can map it
+        # to a generic kind and log the detail.
+        if isinstance(last_error, ToolError):
+            raise ToolError(
+                f"web search failed: {last_error}") from last_error
+        raise last_error
+    # The engine answered but with neither results nor a
+    # no-results page: a block/challenge page or changed markup.
+    # That is a tool failure, not an empty answer.
+    raise ToolError(
+        "web search failed: search engine returned no usable "
+        "results (blocked or page format changed)")
 
 
 def web_fetch(config, root, url):

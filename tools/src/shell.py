@@ -6,6 +6,14 @@ no home, no network. A working-dir check alone is not a boundary,
 because `cat /etc/hostname` ignores the working dir. With root the
 command runs directly, anywhere. Every call is logged by the server.
 
+exec_sandbox=false does not quietly drop that boundary: non-root
+exec is refused (fail closed) unless the config also sets
+exec_unsandboxed_ack=true, an explicit acknowledgement that
+non-root commands then run direct with only the working-dir
+check. With the ack, every such call logs a loud warning to
+stderr and its result header says UNSANDBOXED. The default
+(exec_sandbox true, no ack) is unchanged.
+
 Output is read as it comes, up to exec_output_limit_bytes total for
 stdout+stderr. A command that floods (yes, cat of a huge tree) is
 killed at the cap instead of filling RAM until the timeout; the
@@ -17,6 +25,7 @@ import selectors
 import shutil
 import signal
 import subprocess
+import sys
 import time
 
 from permissions import Rejected, allowed_dirs, resolve_path
@@ -27,9 +36,18 @@ SANDBOX_NO_DIRS = (
     "exec sandbox has no allowed directories configured; "
     "set allowed_dirs in the tools config or use root")
 
+SANDBOX_OFF_NO_ACK = (
+    "exec without root is refused: exec_sandbox is false but "
+    "exec_unsandboxed_ack is not true, so there is no sandbox "
+    "boundary; set exec_sandbox true, or set "
+    "exec_unsandboxed_ack true to explicitly accept direct "
+    "unsandboxed exec, or use root")
 
-def sandbox_argv(config, cwd, command):
-    if not allowed_dirs(config):
+
+def sandbox_argv(config, cwd, command, dirs=None):
+    if dirs is None:
+        dirs = allowed_dirs(config)
+    if not dirs:
         # With nothing bound, the sandbox working dir would not
         # exist inside and bwrap would fail with a confusing
         # message. Say what is actually wrong instead.
@@ -42,7 +60,7 @@ def sandbox_argv(config, cwd, command):
             "--proc", "/proc", "--dev", "/dev",
             "--tmpfs", "/tmp",
             "--unshare-all", "--die-with-parent"]
-    for allowed in allowed_dirs(config):
+    for allowed in dirs:
         argv += ["--bind", allowed, allowed]
     argv += ["--chdir", cwd, "sh", "-c", command]
     return argv
@@ -145,10 +163,11 @@ def _drain(stream, chunks, output_limit):
 
 
 def exec_command(config, root, command, working_dir=None, timeout=None):
+    dirs = allowed_dirs(config)
     if working_dir:
         cwd = resolve_path(config, working_dir, root)
-    elif allowed_dirs(config):
-        cwd = allowed_dirs(config)[0]
+    elif dirs:
+        cwd = dirs[0]
     else:
         cwd = os.getcwd()
     if not os.path.isdir(cwd):
@@ -160,13 +179,26 @@ def exec_command(config, root, command, working_dir=None, timeout=None):
         "exec_output_limit_bytes", DEFAULT_OUTPUT_LIMIT_BYTES))
     output_limit = max(output_limit, 1024)
     sandboxed = not root and config.get("exec_sandbox", True)
-    if sandboxed and not allowed_dirs(config):
+    # Exactly true, not merely truthy: config.py validates the
+    # type at load, and this keeps a stray value fail-closed.
+    unsandboxed_ack = config.get("exec_unsandboxed_ack", False) is True
+    if not root and not sandboxed:
+        # Sandbox switched off in config. Fail closed unless the
+        # operator explicitly acknowledged direct exec; with the
+        # ack, say so loudly on every call, never silently.
+        if not unsandboxed_ack:
+            raise Rejected(SANDBOX_OFF_NO_ACK)
+        print("WARNING: non-root exec running UNSANDBOXED "
+              "(exec_sandbox=false, exec_unsandboxed_ack=true); "
+              "only the working-dir check applies",
+              file=sys.stderr, flush=True)
+    if sandboxed and not dirs:
         raise Rejected(SANDBOX_NO_DIRS)
     if sandboxed and not shutil.which("bwrap"):
         raise Rejected("exec without root needs bubblewrap (bwrap), not found")
     if sandboxed:
         returncode, out_b, err_b, note = _run_capped(
-            sandbox_argv(config, cwd, command), False, cwd,
+            sandbox_argv(config, cwd, command, dirs), False, cwd,
             limit, output_limit)
     else:
         returncode, out_b, err_b, note = _run_capped(
@@ -175,9 +207,10 @@ def exec_command(config, root, command, working_dir=None, timeout=None):
     err = err_b.decode("utf-8", "replace")
     if err:
         out += ("\n[stderr]\n" + err) if out else err
-    where = "sandbox" if sandboxed else "root" if root else "direct"
+    where = ("sandbox" if sandboxed else "root" if root
+             else "direct UNSANDBOXED (exec_unsandboxed_ack)")
     if note == "timeout":
-        head = f"timeout after {limit}s: {command}"
+        head = f"timeout after {limit}s ({where}): {command}"
         return (head + ("\n" + out if out else "")).rstrip()
     if note == "output_limit":
         out += (f"\n... (output limit {output_limit} bytes reached, "
