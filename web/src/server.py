@@ -3,7 +3,9 @@
 GET  /               index.html, the final minimal interface
 GET  /css/* /js/*    interface files, split by topic
 GET  /api/agents     agent list, from the agents service
-POST /api/chat       {agent, session, text, root, attachment} -> reply
+POST /api/chat       {agent, session, text, root, attachment,
+                      request_id} -> reply
+POST /api/chat/stop  {agent, session, request_id} -> stop that turn
 GET  /api/sessions   chat history list (?q= searches title+content)
 GET  /api/session    messages of one session
 GET  /api/memory     hardware memory scan, from the model manager
@@ -12,6 +14,10 @@ POST /api/engine/start|stop  {engine} -> model manager
 POST /api/engine/emergency-unload  {} -> unload everything
 POST /api/session/delete     {agent, session} -> agents service
 POST /api/session/rename     {agent, session, title} -> agents service
+POST /api/agents/create      {id, name, personality, root_capable}
+POST /api/memory/propose     {agent, session} summary, writes nothing
+POST /api/memory/approve     {agent, session, proposal} David approves
+POST /api/context/reset      {agent, session, reason} clear model memory
 
 Security:
 - Static: only index.html at the root, plus whitelisted extensions
@@ -36,7 +42,10 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 from config import read_csrf_token
-from proxy import (agent_chat, agent_session, agent_session_delete,
+from proxy import (agent_chat, agent_chat_stop, agent_create,
+                   agent_session, context_reset, memory_approve,
+                   memory_propose,
+                   agent_session_delete,
                    agent_session_rename,
                    agent_sessions, agents_status, engine_emergency_unload,
                    engine_start, engine_stop, model_memory, model_status)
@@ -206,11 +215,26 @@ def make_handler(config):
             if not isinstance(request, dict):
                 self.send_json({"error": "bad json"}, 400)
                 return
-            if path == "/api/session/rename":
+            if path == "/api/agents/create":
+                code, obj = agent_create(config, request)
+                self.send_json(obj, code)
+            elif path == "/api/memory/propose":
+                code, obj = memory_propose(config, request)
+                self.send_json(obj, code)
+            elif path == "/api/memory/approve":
+                code, obj = memory_approve(config, request)
+                self.send_json(obj, code)
+            elif path == "/api/context/reset":
+                code, obj = context_reset(config, request)
+                self.send_json(obj, code)
+            elif path == "/api/session/rename":
                 code, obj = agent_session_rename(config, request)
                 self.send_json(obj, code)
             elif path == "/api/session/delete":
                 code, obj = agent_session_delete(config, request)
+                self.send_json(obj, code)
+            elif path == "/api/chat/stop":
+                code, obj = agent_chat_stop(config, request)
                 self.send_json(obj, code)
             elif path == "/api/chat":
                 # CSRF already validated above; only now may the proxy

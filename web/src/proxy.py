@@ -90,6 +90,7 @@ def agent_chat(config, request, csrf_valid=False):
         "text": request.get("text", ""),
         "root": root,
         "attachment": request.get("attachment"),
+        "request_id": request.get("request_id"),
     }
     key = (str(payload["agent"]), str(payload["session"]))
     with _chat_inflight_lock:
@@ -107,6 +108,20 @@ def agent_chat(config, request, csrf_valid=False):
     finally:
         with _chat_inflight_lock:
             _chat_inflight.discard(key)
+
+
+def agent_chat_stop(config, request):
+    # Same request_id the chat carried: agents cancel the turn
+    # and forward the stop to the brain/engine. Short timeout:
+    # the ack must not wait for the generation it is stopping.
+    payload = {
+        "agent": request.get("agent", ""),
+        "session": request.get("session", ""),
+        "request_id": request.get("request_id", ""),
+    }
+    return call_json(
+        config, config["agents_url"].rstrip("/") + "/chat/stop",
+        payload, timeout=15)
 
 
 def model_memory(config):
@@ -176,3 +191,44 @@ def engine_emergency_unload(config):
         config,
         config["model_manager_url"].rstrip("/") + "/emergency-unload",
         {}, timeout=300)
+
+
+def agent_create(config, request):
+    payload = {
+        "id": request.get("id", ""),
+        "name": request.get("name", ""),
+        "personality": request.get("personality", ""),
+        "root_capable": bool(request.get("root_capable", False)),
+    }
+    return call_json(
+        config, config["agents_url"].rstrip("/") + "/agents/create",
+        payload)
+
+
+def memory_propose(config, request):
+    # Brain summary only; nothing is written until David approves.
+    payload = {"agent": request.get("agent", ""),
+               "session": request.get("session", "")}
+    return call_json(
+        config, config["agents_url"].rstrip("/") + "/memory/propose",
+        payload, timeout=330)
+
+
+def memory_approve(config, request):
+    # Reached only through the web CSRF gate: that click is
+    # David's approval, the only path into memory.md.
+    payload = {"agent": request.get("agent", ""),
+               "session": request.get("session", ""),
+               "proposal": request.get("proposal", "")}
+    return call_json(
+        config, config["agents_url"].rstrip("/") + "/memory/approve",
+        payload)
+
+
+def context_reset(config, request):
+    payload = {"agent": request.get("agent", ""),
+               "session": request.get("session", ""),
+               "reason": request.get("reason", "manual")}
+    return call_json(
+        config, config["agents_url"].rstrip("/") + "/context/reset",
+        payload, timeout=20)
