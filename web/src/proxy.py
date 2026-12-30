@@ -3,21 +3,38 @@
 The browser only ever talks to this web service, same origin,
 so there is no CORS and no service ports exposed to the phone.
 Chat goes to an agent, never directly to the brain.
+
+Auth: every upstream call carries X-Internal-Token. A root chat also
+carries X-Root-Token, added here only when the browser asked for root
+AND the web server already validated the CSRF token for that POST.
+Neither token is ever sent to the browser.
 """
 import json
+import socket
+import threading
 import urllib.error
 import urllib.request
+from urllib.parse import quote
 
 
-def call_json(url, payload=None, timeout=30):
+def call_json(config, url, payload=None, timeout=30, root=False):
     """GET when payload is None, POST JSON otherwise. Returns (code, obj)."""
+    headers = {}
+    internal = config.get("_internal_token") or ""
+    if internal:
+        headers["X-Internal-Token"] = internal
+    if root:
+        root_token = config.get("_root_token") or ""
+        if root_token:
+            headers["X-Root-Token"] = root_token
     if payload is None:
-        request = urllib.request.Request(url)
+        request = urllib.request.Request(url, headers=headers)
     else:
+        headers["Content-Type"] = "application/json"
         request = urllib.request.Request(
             url,
             data=json.dumps(payload, ensure_ascii=False).encode(),
-            headers={"Content-Type": "application/json"},
+            headers=headers,
         )
     try:
         with urllib.request.urlopen(request, timeout=timeout) as response:
@@ -27,44 +44,88 @@ def call_json(url, payload=None, timeout=30):
             return error.code, json.loads(error.read() or b"{}")
         except Exception:
             return error.code, {"error": f"upstream HTTP {error.code}"}
+    except (socket.timeout, TimeoutError):
+        return 504, {"error": "upstream timeout"}
     except Exception as error:
-        return 502, {"error": f"upstream unreachable: {error}"}
+        # Detail (which can contain the internal upstream URL) goes
+        # to the server log only; the browser gets a generic error.
+        print(f"web upstream error: {type(error).__name__}: {error}",
+              flush=True)
+        return 502, {"error": "upstream unavailable"}
+
+
+def _timeout_seconds(config, key, default, minimum):
+    """Config timeout, never below the upstream's own ceiling.
+
+    A proxy timeout shorter than the upstream operation turns a
+    slow-but-working request into a browser error while the
+    upstream keeps processing, inviting a duplicate resend.
+    """
+    try:
+        value = int(config.get(key, default))
+    except (TypeError, ValueError):
+        value = default
+    return max(value, minimum)
+
+
+# One in-flight chat per agent+session. A resend (second tab, or a
+# retry while a long tool loop is still running) is refused with
+# 409 instead of queueing a duplicate turn in the agents service.
+_chat_inflight = set()
+_chat_inflight_lock = threading.Lock()
 
 
 def agents_status(config):
-    return call_json(config["agents_url"].rstrip("/") + "/status")
+    return call_json(config, config["agents_url"].rstrip("/") + "/status")
 
 
-def agent_chat(config, request):
-    # Root is a per-chat switch. It is forwarded as a flag only;
-    # it is not access to the operating system root user.
+def agent_chat(config, request, csrf_valid=False):
+    # Root is a per-chat switch from the browser (a plain bool). The
+    # actual root credential is added here, server-side, only for a
+    # CSRF-validated request; without that, root is forced off.
+    root = bool(request.get("root", False)) and csrf_valid
     payload = {
         "agent": request.get("agent", "adam"),
         "session": request.get("session", "default"),
         "text": request.get("text", ""),
-        "root": bool(request.get("root", False)),
+        "root": root,
         "attachment": request.get("attachment"),
     }
-    return call_json(
-        config["agents_url"].rstrip("/") + "/chat", payload, timeout=300)
+    key = (str(payload["agent"]), str(payload["session"]))
+    with _chat_inflight_lock:
+        if key in _chat_inflight:
+            return 409, {"error": "הודעה קודמת בשיחה זו עדיין מעובדת"}
+        _chat_inflight.add(key)
+    try:
+        # Agents cap a whole turn at chat_timeout_seconds=900;
+        # the proxy must wait longer than that, plus margin.
+        timeout = _timeout_seconds(
+            config, "chat_proxy_timeout_seconds", 960, 930)
+        return call_json(
+            config, config["agents_url"].rstrip("/") + "/chat", payload,
+            timeout=timeout, root=root)
+    finally:
+        with _chat_inflight_lock:
+            _chat_inflight.discard(key)
 
 
 def model_memory(config):
-    return call_json(config["model_manager_url"].rstrip("/") + "/memory")
+    return call_json(config, config["model_manager_url"].rstrip("/") + "/memory")
 
 
 def model_status(config):
-    return call_json(config["model_manager_url"].rstrip("/") + "/status")
+    return call_json(config, config["model_manager_url"].rstrip("/") + "/status")
 
 
 def agent_sessions(config, agent):
-    return call_json(config["agents_url"].rstrip("/") +
-                     f"/sessions?agent={agent}")
+    return call_json(config, config["agents_url"].rstrip("/") +
+                     "/sessions?agent=" + quote(str(agent), safe=""))
 
 
 def agent_session(config, agent, session):
-    return call_json(config["agents_url"].rstrip("/") +
-                     f"/session?agent={agent}&session={session}")
+    return call_json(config, config["agents_url"].rstrip("/") +
+                     "/session?agent=" + quote(str(agent), safe="") +
+                     "&session=" + quote(str(session), safe=""))
 
 
 def agent_session_delete(config, request):
@@ -72,15 +133,23 @@ def agent_session_delete(config, request):
         "agent": request.get("agent", "adam"),
         "session": request.get("session", ""),
     }
-    return call_json(config["agents_url"].rstrip("/") + "/session/delete",
+    return call_json(config, config["agents_url"].rstrip("/") + "/session/delete",
                      payload)
 
 
 def engine_start(config, request):
-    return call_json(config["model_manager_url"].rstrip("/") + "/start",
-                     {"engine": request.get("engine", "")}, timeout=180)
+    # Aligned above the model manager's worst case: queueing
+    # behind a 600s Ollama load, then its own start loop (180
+    # polls x 2s) with a 600s Ollama load inside it, plus engine
+    # stops. Default 1800s in config. The settings UI also polls
+    # /api/status while this runs, so a slow load stays visible.
+    timeout = _timeout_seconds(
+        config, "engine_start_timeout_seconds", 1800, 1080)
+    return call_json(config, config["model_manager_url"].rstrip("/") + "/start",
+                     {"engine": request.get("engine", ""),
+                      "model": request.get("model")}, timeout=timeout)
 
 
 def engine_stop(config, request):
-    return call_json(config["model_manager_url"].rstrip("/") + "/stop",
+    return call_json(config, config["model_manager_url"].rstrip("/") + "/stop",
                      {"engine": request.get("engine", "")}, timeout=180)

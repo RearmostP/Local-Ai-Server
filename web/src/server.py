@@ -9,15 +9,28 @@ GET  /api/session    messages of one session
 GET  /api/memory     hardware memory scan, from the model manager
 GET  /api/status     engine states, from the model manager
 POST /api/engine/start|stop  {engine} -> model manager
+POST /api/session/delete     {agent, session} -> agents service
+
+Security:
+- Static: only index.html at the root, plus whitelisted extensions
+  under css/ and js/, resolved with realpath inside that subdir.
+  config/src/docs/backups/old pages are never served, `..` included.
+- POST /api/* requires Content-Type application/json and a valid
+  X-CSRF-Token (injected into index.html same-origin). A cross-site
+  simple POST can set neither, so CSRF is blocked with 403.
+- Body cap 5MB, socket timeout on the connection.
 
 The hardware monitor is a private function of this interface,
 with no process of its own.
 """
+import hmac
+import html
 import json
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
+from config import read_csrf_token
 from proxy import (agent_chat, agent_session, agent_session_delete,
                    agent_sessions, agents_status, engine_start, engine_stop,
                    model_memory, model_status)
@@ -26,11 +39,49 @@ STATIC_TYPES = {
     ".html": "text/html; charset=utf-8",
     ".css": "text/css; charset=utf-8",
     ".js": "text/javascript; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".ico": "image/x-icon",
+    ".woff2": "font/woff2",
 }
+STATIC_SUBDIRS = ("css", "js")
+CSRF_PLACEHOLDER = "__CSRF_TOKEN__"
+MAX_BODY = 5 * 1024 * 1024
+
+
+def resolve_static_path(static_dir, url_path):
+    """Real path of a servable static file, or None.
+
+    Only / and /index.html at the root; everything else must live
+    under css/ or js/ (after realpath, so `..` and symlinks that
+    escape the subdir are rejected) with a whitelisted extension.
+    """
+    path = unquote(url_path or "")
+    if "\x00" in path or "\\" in path:
+        return None
+    base = os.path.realpath(static_dir)
+    if path in ("/", "/index.html"):
+        candidate = os.path.join(base, "index.html")
+        return candidate if os.path.isfile(candidate) else None
+    parts = [p for p in path.split("/") if p not in ("", ".")]
+    if len(parts) < 2 or parts[0] not in STATIC_SUBDIRS:
+        return None
+    if os.path.splitext(parts[-1])[1].lower() not in STATIC_TYPES:
+        return None
+    subdir = os.path.realpath(os.path.join(base, parts[0]))
+    candidate = os.path.realpath(os.path.join(base, *parts))
+    if candidate != subdir and not candidate.startswith(subdir + os.sep):
+        return None
+    return candidate if os.path.isfile(candidate) else None
 
 
 def make_handler(config):
     class Handler(BaseHTTPRequestHandler):
+        # Per-operation socket timeout: a stalled client cannot hold
+        # a thread forever. Long upstream waits (chat/engine start)
+        # do no socket I/O on this connection meanwhile.
+        timeout = 60
+
         def log_message(self, format, *args):
             print(f"web {self.command} {self.path}", flush=True)
 
@@ -43,11 +94,9 @@ def make_handler(config):
             self.end_headers()
             self.wfile.write(body)
 
-        def send_static(self, filename):
-            # Only interface files, never outside the static dir.
-            base = os.path.normpath(config["static_dir"])
-            path = os.path.normpath(os.path.join(base, filename))
-            if not path.startswith(base + os.sep):
+        def send_static(self, url_path):
+            path = resolve_static_path(config["static_dir"], url_path)
+            if path is None:
                 self.send_json({"error": "not found"}, 404)
                 return
             try:
@@ -56,24 +105,31 @@ def make_handler(config):
             except OSError:
                 self.send_json({"error": "not found"}, 404)
                 return
+            if os.path.basename(path) == "index.html":
+                # Same-origin CSRF token for js/api.js. Internal/root
+                # tokens are never injected anywhere.
+                token = html.escape(read_csrf_token(config),
+                                    quote=True)
+                body = body.replace(CSRF_PLACEHOLDER.encode(),
+                                    token.encode())
             self.send_response(200)
             self.send_header("Content-Type",
-                             STATIC_TYPES.get(os.path.splitext(path)[1],
-                                              "application/octet-stream"))
+                             STATIC_TYPES[os.path.splitext(path)[1].lower()])
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(body)
 
+        def csrf_valid(self):
+            expected = read_csrf_token(config)
+            sent = self.headers.get("X-CSRF-Token") or ""
+            return bool(expected) and hmac.compare_digest(sent, expected)
+
         def do_GET(self):
             parsed = urlparse(self.path)
             path = parsed.path
             query = parse_qs(parsed.query)
-            if path == "/":
-                self.send_static("index.html")
-            elif path.startswith(("/css/", "/js/")) or path == "/index.html":
-                self.send_static(path.lstrip("/"))
-            elif path == "/api/sessions":
+            if path == "/api/sessions":
                 code, obj = agent_sessions(config, query.get("agent", ["adam"])[0])
                 self.send_json(obj, code)
             elif path == "/api/session":
@@ -89,21 +145,47 @@ def make_handler(config):
             elif path == "/api/status":
                 code, obj = model_status(config)
                 self.send_json(obj, code)
-            else:
+            elif path.startswith("/api/"):
                 self.send_json({"error": "not found"}, 404)
+            else:
+                self.send_static(path)
 
         def do_POST(self):
             path = urlparse(self.path).path
-            length = int(self.headers.get("Content-Length") or 0)
+            if not path.startswith("/api/"):
+                self.send_json({"error": "not found"}, 404)
+                return
+            content_type = (self.headers.get("Content-Type") or "")
+            content_type = content_type.split(";")[0].strip().lower()
+            if content_type != "application/json" or not self.csrf_valid():
+                self.send_json({"error": "forbidden"}, 403)
+                return
+            try:
+                length = int(self.headers.get("Content-Length") or 0)
+            except (TypeError, ValueError):
+                self.send_json({"error": "bad content-length"}, 400)
+                return
+            if length < 0:
+                self.send_json({"error": "bad content-length"}, 400)
+                return
+            if length > MAX_BODY:
+                self.send_json({"error": "body too large"}, 413)
+                return
             try:
                 request = json.loads(self.rfile.read(length) or b"{}")
             except Exception:
-                request = {}
+                self.send_json({"error": "bad json"}, 400)
+                return
+            if not isinstance(request, dict):
+                self.send_json({"error": "bad json"}, 400)
+                return
             if path == "/api/session/delete":
                 code, obj = agent_session_delete(config, request)
                 self.send_json(obj, code)
             elif path == "/api/chat":
-                code, obj = agent_chat(config, request)
+                # CSRF already validated above; only now may the proxy
+                # attach the root token for a root chat.
+                code, obj = agent_chat(config, request, csrf_valid=True)
                 self.send_json(obj, code)
             elif path == "/api/engine/start":
                 code, obj = engine_start(config, request)
