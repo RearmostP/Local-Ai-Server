@@ -8,8 +8,21 @@ import time
 from errors import log_private
 
 
-def _run(command):
-    result = subprocess.run(command, capture_output=True, text=True, timeout=10)
+# nvidia-smi can hang for a long time while a model is loading or
+# the driver is busy. The hardware monitor polls every 2 seconds,
+# so a probe must fail fast and report "unavailable" for the GPU
+# part only, never stall the whole /memory answer (RAM and CPU are
+# cheap local reads and must still come back).
+_NVIDIA_TIMEOUT = 3
+
+
+def _run(command, timeout=_NVIDIA_TIMEOUT):
+    result = subprocess.run(
+        command, capture_output=True, text=True, timeout=timeout)
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"{command[0]} exited {result.returncode}: "
+            f"{result.stderr.strip()[:200]}")
     return result.stdout.strip()
 
 
@@ -130,14 +143,24 @@ def scan_cpu():
     return report
 
 
-def _gpu_memory_mib():
-    """(used, total) VRAM in MiB from one nvidia-smi call."""
+def _gpu_probe():
+    """(used_mib, total_mib, util_percent) from one nvidia-smi call.
+
+    One call for VRAM and GPU load together: two sequential calls
+    doubled the stall when nvidia-smi hangs during a model load.
+    """
     line = _run([
         "nvidia-smi",
-        "--query-gpu=memory.used,memory.total",
+        "--query-gpu=memory.used,memory.total,utilization.gpu",
         "--format=csv,noheader,nounits",
     ]).splitlines()[0]
-    used, total = [int(part.strip()) for part in line.split(",")[:2]]
+    used, total, util = [int(part.strip())
+                          for part in line.split(",")[:3]]
+    return used, total, util
+
+
+def _gpu_memory_mib():
+    used, total, _util = _gpu_probe()
     return used, total
 
 
@@ -163,14 +186,16 @@ def memory_snapshot():
     snapshot = {
         "vram_used_mib": None,
         "vram_total_mib": None,
+        "gpu_util_percent": None,
         "ram_total_kb": None,
         "ram_available_kb": None,
         "ram_used_kb": None,
     }
     try:
-        used, total = _gpu_memory_mib()
+        used, total, util = _gpu_probe()
         snapshot["vram_used_mib"] = used
         snapshot["vram_total_mib"] = total
+        snapshot["gpu_util_percent"] = util
     except Exception as error:
         log_private("vram snapshot failed", error)
     try:
@@ -185,29 +210,55 @@ def memory_snapshot():
     return snapshot
 
 
+def _compute_apps():
+    lines = _run([
+        "nvidia-smi",
+        "--query-compute-apps=pid,process_name,used_memory",
+        "--format=csv,noheader",
+    ])
+    return [line.strip() for line in lines.splitlines() if line.strip()]
+
+
 def scan_memory(engines_state):
-    """VRAM per process, total VRAM, free system RAM, and CPU load."""
+    """VRAM per process, total VRAM, free system RAM, and CPU load.
+
+    The two nvidia-smi probes run in parallel with a short timeout:
+    worst case the GPU part reports unavailable after ~3 seconds
+    while RAM and CPU still answer, instead of the whole endpoint
+    stalling ~28 seconds and the monitor showing nothing at all.
+    """
     report = {"vram": None, "ram": None, "cpu": None}
 
-    try:
-        lines = _run([
-            "nvidia-smi",
-            "--query-compute-apps=pid,process_name,used_memory",
-            "--format=csv,noheader",
-        ])
-        report["vram"] = [line.strip()
-                          for line in lines.splitlines() if line.strip()]
-    except Exception as error:
-        log_private("vram scan failed", error)
+    results = {}
+
+    def probe(name, fn):
+        try:
+            results[name] = fn()
+        except Exception as error:
+            log_private(f"{name} scan failed", error)
+            results[name] = None
+
+    threads = [
+        threading.Thread(target=probe, args=("vram", _compute_apps)),
+        threading.Thread(
+            target=probe, args=("snapshot", memory_snapshot)),
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=_NVIDIA_TIMEOUT + 2)
+
+    if results.get("vram") is not None:
+        report["vram"] = results["vram"]
+    else:
         report["vram_error"] = "unavailable"
 
-    # GPU total + RAM from the shared snapshot: one nvidia-smi
-    # total query and one meminfo parse per scan, not two.
-    snapshot = memory_snapshot()
-    if snapshot["vram_used_mib"] is not None:
+    snapshot = results.get("snapshot") or {}
+    if snapshot.get("vram_used_mib") is not None:
         report["vram_total"] = (
             f"{snapshot['vram_used_mib']} MiB, "
             f"{snapshot['vram_total_mib']} MiB")
+        report["gpu_util_percent"] = snapshot.get("gpu_util_percent")
     elif "vram_error" not in report:
         report["vram_error"] = "unavailable"
     if snapshot["ram_total_kb"] is not None:
