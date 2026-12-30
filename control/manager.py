@@ -101,9 +101,10 @@ def save_jobs():
 class H(BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def _cors(self):
-        self.send_header("Access-Control-Allow-Origin", "*")
-        self.send_header("Access-Control-Allow-Methods", "GET,POST,DELETE,OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type,Authorization")
+        # No CORS headers on purpose: this old manager has no auth, so
+        # no cross-origin page may read or call it. Same-origin /app
+        # and local processes are unaffected.
+        pass
     def _json(self, code, obj):
         body = json.dumps(obj, ensure_ascii=False).encode()
         self.send_response(code); self._cors()
@@ -383,5 +384,5 @@ class H(BaseHTTPRequestHandler):
         self._json(202, {"job_id": job_id, "status": "queued"})
 
 if __name__ == "__main__":
-    print(f"manager on 0.0.0.0:{PORT}, processes: {list(PROCESSES)}", flush=True)
-    ThreadingHTTPServer(("0.0.0.0", PORT), H).serve_forever()
+    print(f"manager on 127.0.0.1:{PORT}, processes: {list(PROCESSES)}", flush=True)
+    ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
