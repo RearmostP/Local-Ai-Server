@@ -92,7 +92,8 @@ class Engines:
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
         proc = self.state[name].get("proc")
-        if proc and proc.poll() is None:
+        proc_was_running = bool(proc and proc.poll() is None)
+        if proc_was_running:
             proc.terminate()
             try:
                 proc.wait(timeout=15)
@@ -100,6 +101,23 @@ class Engines:
                 proc.kill()
 
         self.state[name]["proc"] = None
+
+        # Never report "off" on faith. An engine the manager did not
+        # start, with no stop_cmd in config, is still running after
+        # this call, and saying otherwise leaves VRAM occupied while
+        # everyone believes it is free. Verify, and say so honestly.
+        if self.is_up(name):
+            if command or proc_was_running:
+                for _ in range(10):
+                    time.sleep(1)
+                    if not self.is_up(name):
+                        break
+            if self.is_up(name):
+                self.state[name]["state"] = "loaded"
+                return {"engine": name, "state": "loaded",
+                        "error": "still running: no working stop_cmd "
+                                 "and not started by the manager"}
+
         if self.state[name]["state"] != "loading":
             self.state[name]["state"] = "off"
         return {"engine": name, "state": "off"}
