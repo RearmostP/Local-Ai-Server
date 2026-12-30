@@ -80,8 +80,13 @@ TOOLS = [
 BY_NAME = {t["name"]: t for t in TOOLS}
 
 
-def definitions():
-    """OpenAI-style function definitions for the brain."""
+def definitions(config=None):
+    """OpenAI-style function definitions for the brain.
+
+    A tool whose level is "disabled" is not advertised at all;
+    check_level in permissions.py still refuses it if called.
+    """
+    levels = (config or {}).get("tool_levels", {})
     return [{
         "type": "function",
         "function": {
@@ -89,4 +94,4 @@ def definitions():
             "description": t["description"],
             "parameters": t["parameters"],
         },
-    } for t in TOOLS]
+    } for t in TOOLS if levels.get(t["name"]) != "disabled"]

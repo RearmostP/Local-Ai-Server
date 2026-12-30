@@ -6,11 +6,13 @@ X-Root-Token header matches the root token file. Root is a per-chat
 switch in the interface, not access to the operating system root
 user.
 
-Three tool levels, from config.json:
+Four tool levels, from config/system.json:
   always       read, list, web: no path restriction beyond allowed
                dirs for file reads without root
   allowed_dir  write, edit, exec inside an allowed dir
-  root         exec outside an allowed dir
+  root         only with the root flag (and its token)
+  disabled     never runs, root included; this is how a tool is
+               switched off ("root" alone does not disable it)
 
 Levels are a whitelist and fail closed: a missing level or a typo
 such as "roo" refuses the call instead of silently opening the
@@ -28,7 +30,7 @@ log only (see server.py).
 """
 import os
 
-VALID_LEVELS = ("always", "allowed_dir", "root")
+VALID_LEVELS = ("always", "allowed_dir", "root", "disabled")
 
 
 class Rejected(Exception):
@@ -49,8 +51,26 @@ class ToolError(Exception):
     """
 
 
+# realpath() of every allowed dir on every call is several
+# syscalls per tool call for a list that only changes with the
+# config. Cache by the configured tuple: a config edit is a new
+# key. (Retargeting a symlink that an allowed dir points through
+# needs a restart to be picked up; candidate paths are still
+# realpath'ed fresh in resolve_path, so a retargeted dir fails
+# closed -- its new target does not match the cached old one.)
+_ALLOWED_DIRS_CACHE = {}
+
+
 def allowed_dirs(config):
-    return [os.path.realpath(d) for d in config.get("allowed_dirs", [])]
+    configured = tuple(config.get("allowed_dirs", []))
+    cached = _ALLOWED_DIRS_CACHE.get(configured)
+    if cached is None:
+        if len(_ALLOWED_DIRS_CACHE) >= 16:
+            _ALLOWED_DIRS_CACHE.clear()
+        cached = tuple(os.path.realpath(d) for d in configured)
+        _ALLOWED_DIRS_CACHE[configured] = cached
+    # A copy, so a caller mutating the list cannot poison the cache.
+    return list(cached)
 
 
 def resolve_path(config, path, root):
@@ -74,14 +94,17 @@ def resolve_path(config, path, root):
 def check_level(config, tool_name, root, path=None):
     """Refuse a call whose level the root flag does not cover.
 
-    Fail closed: only the three known levels pass. A missing or
+    Fail closed: only the known levels pass. A missing or
     misspelled level refuses the call, so a config typo can never
-    quietly drop a root requirement.
+    quietly drop a root requirement. "disabled" refuses every
+    call, root included.
     """
     level = config.get("tool_levels", {}).get(tool_name)
     if level not in VALID_LEVELS:
         raise Rejected(
             "tool is not configured with a valid permission level")
+    if level == "disabled":
+        raise Rejected(f"tool {tool_name} is disabled")
     if level == "root" and not root:
         raise Rejected(f"tool {tool_name} requires root")
     # allowed_dir tools are path-checked by resolve_path; exec gets
@@ -89,7 +112,7 @@ def check_level(config, tool_name, root, path=None):
     return level
 
 
-def open_checked(config, path, root, mode="rb"):
+def open_checked(config, path, root, mode="rb", resolved=None):
     """Open a path without following a swapped final symlink.
 
     resolve_path checks the real path, but a symlink swapped in
@@ -98,13 +121,21 @@ def open_checked(config, path, root, mode="rb"):
     fd still resolves inside an allowed dir. With root the fence
     is lifted by design, so this is a plain open.
 
+    A caller that just resolved this same path passes it as
+    `resolved` to skip resolving twice; the O_NOFOLLOW + fd check
+    below still guards against a swap since that resolve.
+
     Text modes are UTF-8 explicitly, so behaviour does not depend
-    on the locale the service was started under.
+    on the locale the service was started under, and newline=""
+    so line endings are read and written exactly as stored
+    (a CRLF file stays CRLF).
     """
-    full = resolve_path(config, path, root)
-    encoding = None if "b" in mode else "utf-8"
+    full = resolved if resolved is not None else resolve_path(
+        config, path, root)
+    text_kwargs = ({} if "b" in mode
+                   else {"encoding": "utf-8", "newline": ""})
     if root:
-        return open(full, mode, encoding=encoding), full
+        return open(full, mode, **text_kwargs), full
     if "+" in mode:
         flags = os.O_RDWR
     elif "r" in mode:
@@ -127,4 +158,4 @@ def open_checked(config, path, root, mode="rb"):
     except BaseException:
         os.close(fd)
         raise
-    return os.fdopen(fd, mode, encoding=encoding), full
+    return os.fdopen(fd, mode, **text_kwargs), full

@@ -1,18 +1,19 @@
-"""Load and validate config.json that sits next to the service.
+"""Config for the tools service: central three files, validated.
 
-Allowed directories, tool levels, limits and the log path all come
-from there. No hard-coded paths in code, so the same project runs on
-the current server and later on the new NVMe by changing config only.
+See central_config.py. Validation fails closed at load: an
+unknown tool level (a typo such as "roo"), a wrong type or a
+non-positive limit stops the service with a clear message
+instead of quietly weakening a permission or a cap.
 
-Validation fails closed at load: an unknown tool level (a typo such
-as "roo"), a wrong type or a non-positive limit stops the service
-with a clear message instead of quietly weakening a permission or
-a cap. server.py additionally checks that every known tool has a
-level and no level names an unknown tool.
+exec_sandbox defaults to true. Setting it false alone does not
+drop the sandbox boundary: non-root exec is refused unless
+exec_unsandboxed_ack is also explicitly true (see shell.py).
+The ack is a separate, deliberate key so that one stray false
+cannot silently turn a working-dir check into the only fence.
 """
-import json
 import os
 
+from central_config import load_central
 from permissions import VALID_LEVELS
 
 SERVICE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -75,19 +76,15 @@ def validate_config(config):
         if key in config and not isinstance(config[key], str):
             raise ValueError(f"config {key} must be a string path")
 
-    if "exec_sandbox" in config and not isinstance(
-            config["exec_sandbox"], bool):
-        raise ValueError("config exec_sandbox must be true or false")
+    for key in ("exec_sandbox", "exec_unsandboxed_ack"):
+        if key in config and not isinstance(config[key], bool):
+            raise ValueError(f"config {key} must be true or false")
 
     return config
 
 
+
 def load_config(path=None):
-    if path is None:
-        path = os.path.join(SERVICE_DIR, "config.json")
-    with open(path, encoding="utf-8") as f:
-        config = json.load(f)
+    config = load_central("tools", SERVICE_DIR, path)
     validate_config(config)
-    config["_config_path"] = os.path.abspath(path)
-    config["_service_dir"] = SERVICE_DIR
     return config

@@ -4,9 +4,9 @@
 
 ## אימות
 
-כל endpoint, כולל GET, דורש כותרת `X-Internal-Token` שמתאימה לקובץ הטוקן הפנימי (`internal_token_file` ב־config, ברירת מחדל `../.internal-token` יחסית לתיקיית השירות). קובץ חסר/ריק — fail closed, כל בקשה 503; טוקן שגוי או חסר — 401. הקובץ נקרא בכל בקשה, החלפתו מסובבת טוקן בלי restart. הקבצים על השרת בלבד, לא ב־git.
+כל endpoint, כולל GET, דורש כותרת `X-Internal-Token` שמתאימה לטוקן הפנימי ב-`config/secrets.json`. קובץ חסר/ריק — fail closed, כל בקשה 503; טוקן שגוי או חסר — 401. הקובץ נבדק (stat) בכל בקשה ונקרא מחדש רק כשהשתנה, החלפת הערך מסובבת טוקן בלי restart. הקובץ על השרת בלבד, לא בגיטהב.
 
-`root: true` בגוף הוא רק בקשה: הוא מתכבד רק אם גם כותרת `X-Root-Token` מתאימה לקובץ טוקן ה־root (`root_token_file`, ברירת מחדל `../.root-token`). אחרת כל הקריאה נדחית ב־403 ונרשמת בלוג כ־`root_denied`. מודל או תהליך מקומי לא יכולים לתת לעצמם root בכתיבת true ב־JSON.
+`root: true` בגוף הוא רק בקשה: הוא מתכבד רק אם גם כותרת `X-Root-Token` מתאימה לטוקן ה-root ב-`config/secrets.json`. אחרת כל הקריאה נדחית ב־403 ונרשמת בלוג כ־`root_denied`. מודל או תהליך מקומי לא יכולים לתת לעצמם root בכתיבת true ב־JSON.
 
 POST דורש `Content-Type: application/json` (אחרת 415), גוף עד 10MB (אחרת 413), Content-Length תקין (אחרת 400).
 
@@ -16,9 +16,9 @@ POST דורש `Content-Type: application/json` (אחרת 415), גוף עד 10MB 
 
 כלים: read_file, write_file, edit_file, list_dir, exec, web_search, web_fetch. אין כלי מחיקה כרגע.
 
-הרשאות נאכפות כאן, לא באג'נט. בלי root כל נתיב חייב להיפתר בתוך allowed_dirs אחרי פתרון `..` וקישורים סמליים. עם root (מאומת בטוקן), allowed_dirs לא חל. root הוא מתג בשיחה, לא משתמש root של מערכת ההפעלה. רמות ב־config: always, allowed_dir, root — כרגע exec הוא allowed_dir. תוצאות נחתכות ל־result_limit_chars. כל קריאה נרשמת ל־log_file: מי, כלי, root, `outcome` (approved / rejected / error / root_denied / unauthorized / unknown_tool), תקציר. שדה `approved` הישן נשמר ומשמעותו outcome=approved בלבד — שגיאת כלי לא נרשמת כמאושרת.
+הרשאות נאכפות כאן, לא באג'נט. בלי root כל נתיב חייב להיפתר בתוך allowed_dirs אחרי פתרון `..` וקישורים סמליים. עם root (מאומת בטוקן), allowed_dirs לא חל. root הוא מתג בשיחה, לא משתמש root של מערכת ההפעלה. רמות ב־config: always, allowed_dir, root, disabled (כיבוי כלי, גם עם root; כלי מושבת גם לא מוצג ב־`/tools`) — כרגע exec הוא allowed_dir. תוצאות נחתכות ל־result_limit_chars. כל קריאה נרשמת ל־log_file: מי, כלי, root, `outcome` (approved / rejected / error / root_denied / unauthorized / unknown_tool), תקציר. שדה `approved` הישן נשמר ומשמעותו outcome=approved בלבד — שגיאת כלי לא נרשמת כמאושרת.
 
-exec בלי root רץ בארגז חול bubblewrap: רק allowed_dirs כתיבה, מערכת קריאה בלבד, בלי /etc, בלי בית, בלי רשת. בדיקת תיקיית עבודה לבדה אינה גבול, כי cat מתעלם ממנה. עם root הפקודה רצה ישירות. פלט exec נקרא בזרם עד תקרה של `exec_output_limit_bytes` (ברירת מחדל 256KB ל־stdout+stderr יחד); פקודה שמציפה נהרגת בתקרה ומוחזר מה שנכנס עם הערה, וגם timeout הורג את קבוצת התהליכים ומחזיר פלט חלקי. הפלט לא צובר ב־RAM בלי גבול.
+exec בלי root רץ בארגז חול bubblewrap: רק allowed_dirs כתיבה, מערכת קריאה בלבד, בלי /etc, בלי בית, בלי רשת. בדיקת תיקיית עבודה לבדה אינה גבול, כי cat מתעלם ממנה. עם root הפקודה רצה ישירות. `exec_sandbox: false` לבדו לא מוריד את הגבול: exec בלי root נדחה (fail closed) אלא אם גם `exec_unsandboxed_ack: true` הוגדר במפורש; עם ה־ack הפקודה רצה ישירות, עם אזהרה בלוג השרת בכל קריאה, אזהרה בעליית השירות, וכותרת תוצאה UNSANDBOXED. ברירת המחדל (`exec_sandbox: true`) לא השתנתה. פלט exec נקרא בזרם עד תקרה של `exec_output_limit_bytes` (ברירת מחדל 256KB ל־stdout+stderr יחד); פקודה שמציפה נהרגת בתקרה ומוחזר מה שנכנס עם הערה, וגם timeout הורג את קבוצת התהליכים ומחזיר פלט חלקי. הפלט לא צובר ב־RAM בלי גבול.
 
 read_file קורא בזרם: מדלג offset שורות, לוקח limit (עד 2000), שורה ארוכה מ־64KB נחתכת. הקובץ לא נטען שלם לזיכרון, והכותרת אומרת אם יש עוד שורות במקום סך שלא נספר.
 
@@ -51,3 +51,22 @@ symlink שבורה או קובץ שנמחק באמצע מוצגים כ־`unreada
 כשל מבלבל של bubblewrap. נתיבי בקשה מנורמלים לפני ההתאמה, אז
 `/status?x=1`, `/status/` ו־`/call?x=1` עובדים כמו `/status`
 ו־`/call`.
+
+עדכון 2026-12-30 סבב 3 (tools): `edit_file` קורא וכותב בינארית —
+סופי־שורה CRLF/CR נשמרים בדיוק מחוץ לטקסט שהוחלף (חיפוש עם
+`\n` על קובץ CRLF מתאים את סופי־השורה של הקובץ), ותקרת
+`edit_max_bytes` נאכפת בבתים בזמן הקריאה, לא בתווים.
+`write_file` יוצר תיקיות־הורה רכיב־רכיב דרך fd עם `O_NOFOLLOW`
+בלי root, כך symlink בנתיב לא יוצר תיקיות מחוץ ל־allowed_dirs
+גם אם הוחלף אחרי בדיקת הנתיב. `exec_sandbox: false` בלי
+`exec_unsandboxed_ack: true` מסרב ל־exec בלי root (ראו למעלה).
+`web_search` מבדיל בין "המנוע ענה ולא מצא" (`No results for
+this query.`) לבין כשל מנוע/רשת: כל ניסיון כושל נרשם בלוג
+השרת, ואחרי הניסיונות מוחזרת שגיאה, לא "אין תוצאות" מזויף.
+רמת `disabled` חדשה מכבה כלי באמת (מחליף את ההנחיה הישנה
+לשים `root`, שרק דורש טוקן root). אופטימיזציות: ידית לוג
+קבועה עם פתיחה מחדש אחרי רוטציה, מטמון allowed_dirs לפי
+ה־config, בלי פתרון נתיב כפול ב־write/edit, מטמון טוקנים לפי
+חותמת קובץ (רוטציה עדיין מיידית), ותקרת 32 threads במקביל
+(חיבורים נוספים מחכים בתור). כניסת ה־csrf המתה הוסרה
+מ־tokens; שירות זה מכיר רק internal/root.

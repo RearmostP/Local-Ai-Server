@@ -1,12 +1,16 @@
 """File tools: read, write, edit, list.
 
 Nanobot pattern: read with streamed line pagination (the file is
-never loaded whole), write creates parent
-directories, edit is an exact search-and-replace, list shows one
-directory. Every path goes through permissions.resolve_path first.
+never loaded whole), write creates parent directories without
+following a symlink out of the allowed dirs, edit is an exact
+search-and-replace that preserves the file's bytes (line endings
+included) outside the replaced text, list shows one directory.
+Every path goes through permissions.resolve_path first.
 """
 import contextlib
+import errno
 import os
+import stat
 import threading
 
 from permissions import (
@@ -82,27 +86,88 @@ def read_file(config, root, path, offset=0, limit=400):
     return head + "\n".join(chunk)
 
 
+def _ensure_parent_dir(config, root, full):
+    """Create full's parent directories, never outside the fence.
+
+    Plain makedirs follows symlinks: a parent component swapped
+    for a symlink to outside (after resolve_path, before the
+    create) would create directories out there even though the
+    write itself is then refused -- a side effect that survives
+    the refusal. Without root, walk down from the allowed dir
+    one component at a time through directory fds, opening each
+    component with O_NOFOLLOW: a symlink component fails the
+    open before anything is created beyond it. `full` is already
+    resolved, so a symlink that legitimately points inside the
+    allowed dirs still works -- its target is what gets walked.
+    """
+    parent = os.path.dirname(full) or "."
+    if root:
+        os.makedirs(parent, exist_ok=True)
+        return
+    base = next((a for a in allowed_dirs(config)
+                 if parent == a or parent.startswith(a + os.sep)),
+                None)
+    if base is None:
+        raise Rejected("path is outside the allowed directories")
+    if not os.path.isdir(base):
+        # The allowed dir itself is operator-configured; creating
+        # it (at its resolved location) is not the agent escaping.
+        os.makedirs(base, exist_ok=True)
+    relative = os.path.relpath(parent, base)
+    if relative == ".":
+        return
+    parts = relative.split(os.sep)
+    if any(part in ("", ".", "..") for part in parts):
+        raise Rejected("path is outside the allowed directories")
+    nofollow = getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(base, os.O_RDONLY | os.O_DIRECTORY | nofollow)
+    except OSError:
+        raise Rejected("path is outside the allowed directories")
+    try:
+        for part in parts:
+            try:
+                os.mkdir(part, 0o777, dir_fd=fd)
+            except FileExistsError:
+                pass
+            try:
+                next_fd = os.open(
+                    part, os.O_RDONLY | os.O_DIRECTORY | nofollow,
+                    dir_fd=fd)
+            except OSError as error:
+                # O_NOFOLLOW|O_DIRECTORY on a symlink reports
+                # ELOOP or ENOTDIR depending on the target, so
+                # ask lstat directly: a symlink component could
+                # lead outside the fence and is refused as such.
+                try:
+                    is_link = stat.S_ISLNK(
+                        os.lstat(part, dir_fd=fd).st_mode)
+                except OSError:
+                    is_link = False
+                if is_link or error.errno == errno.ELOOP:
+                    raise Rejected(
+                        "path is outside the allowed directories")
+                raise ToolError("parent path is not a directory")
+            os.close(fd)
+            fd = next_fd
+    finally:
+        os.close(fd)
+
+
 def write_file(config, root, path, content):
     full = resolve_path(config, path, root)
-    parent = os.path.dirname(full) or "."
-    os.makedirs(parent, exist_ok=True)
-    if not root:
-        # Re-check after makedirs: a swapped symlink parent must
-        # not redirect the write outside the allowed dirs.
-        real_parent = os.path.realpath(parent)
-        if not any(real_parent == a or
-                   real_parent.startswith(a + os.sep)
-                   for a in allowed_dirs(config)):
-            raise Rejected("path is outside the allowed directories")
-    handle, full = open_checked(config, path, root, "w")
+    _ensure_parent_dir(config, root, full)
+    handle, full = open_checked(config, path, root, "w",
+                                 resolved=full)
     with handle as f:
         f.write(content)
     return f"wrote {len(content)} chars to {full}"
 
 
-def _version(stat):
+def _version(file_stat):
     """Identity of one file version, for the edit race check."""
-    return (stat.st_dev, stat.st_ino, stat.st_mtime_ns, stat.st_size)
+    return (file_stat.st_dev, file_stat.st_ino,
+            file_stat.st_mtime_ns, file_stat.st_size)
 
 
 def edit_file(config, root, path, old_text, new_text):
@@ -114,6 +179,16 @@ def edit_file(config, root, path, old_text, new_text):
     from a stale copy. Before writing, the path is stat'ed again:
     if something outside the lock changed or replaced the file
     since the read, the edit aborts instead of clobbering it.
+
+    The read and write are binary, capped in bytes while reading:
+    text mode with universal newlines would silently rewrite a
+    CRLF file as LF everywhere, and reading cap+1 characters of
+    multibyte UTF-8 could hold ~4x the byte cap in RAM before
+    the check. Bytes outside the replaced text are preserved
+    exactly. If old_text uses "\\n" but the file stores CRLF (or
+    CR) endings -- read_file strips them, so that is what a
+    caller copies -- the search is retried with the file's
+    endings, and new_text gets the same endings.
     """
     if not old_text:
         raise ToolError("old_text must not be empty")
@@ -127,19 +202,43 @@ def edit_file(config, root, path, old_text, new_text):
         cap = MAX_EDIT_BYTES
     cap = max(1024, cap)
     with _edit_lock(full):
-        handle, full = open_checked(config, path, root, "r+")
+        handle, full = open_checked(config, path, root, "r+b",
+                                     resolved=full)
         with handle as f:
             before = os.fstat(f.fileno())
             if before.st_size > cap:
                 raise ToolError(
                     f"file too large to edit ({before.st_size} bytes, "
                     f"cap {cap}); use read_file to view it in parts")
-            text = f.read(cap + 1)
-            if len(text.encode("utf-8")) > cap:
+            # cap+1 bytes: the cap is enforced while reading, in
+            # the unit it is declared in, whatever the encoding.
+            data = f.read(cap + 1)
+            if len(data) > cap:
                 raise ToolError(
                     f"file too large to edit (cap {cap} bytes)")
-            count = text.count(old_text)
-            if count == 0:
+            old_bytes = old_text.encode("utf-8")
+            new_bytes = new_text.encode("utf-8")
+            candidates = [(old_bytes, new_bytes)]
+            ending = (b"\r\n" if b"\r\n" in data else
+                      b"\r" if b"\r" in data and b"\n" not in data
+                      else None)
+            if ending and b"\n" in old_bytes:
+                def with_ending(raw):
+                    return raw.replace(
+                        b"\r\n", b"\n").replace(
+                        b"\r", b"\n").replace(b"\n", ending)
+                variant = (with_ending(old_bytes),
+                           with_ending(new_bytes))
+                if variant[0] != old_bytes:
+                    candidates.append(variant)
+            chosen = None
+            count = 0
+            for candidate_old, candidate_new in candidates:
+                count = data.count(candidate_old)
+                if count:
+                    chosen = (candidate_old, candidate_new)
+                    break
+            if chosen is None:
                 raise ToolError(
                     "old_text not found; read the file and copy it "
                     "exactly")
@@ -159,7 +258,7 @@ def edit_file(config, root, path, old_text, new_text):
                     "retry")
             f.seek(0)
             f.truncate()
-            f.write(text.replace(old_text, new_text, 1))
+            f.write(data.replace(chosen[0], chosen[1], 1))
             f.flush()
             os.fsync(f.fileno())
     return f"edited {full}: replaced {len(old_text)} chars with {len(new_text)}"

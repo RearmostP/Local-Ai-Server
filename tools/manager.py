@@ -2,11 +2,12 @@
 """Tools service entry point.
 
 Code lives in src/, one topic per file:
-  src/config.py       load config.json
+  src/central_config.py  shim: loads shared/central_config.py
+  src/config.py       config validation over the central config
   src/permissions.py  allowed dirs, root flag, tool levels
   src/registry.py     tool registry: name, description, schema, execute
   src/files.py        read / write / edit / list
-  src/shell.py        exec with timeout
+  src/shell.py        exec with timeout and sandbox
   src/web.py          web_search / web_fetch, no API keys
   src/tokens.py       internal/root token files, fail closed
   src/server.py       HTTP interface, call log
