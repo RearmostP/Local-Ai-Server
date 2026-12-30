@@ -1,0 +1,693 @@
+#!/usr/bin/env bash
+# Install the private AI system.
+#
+# What it does, in order:
+#   1. Checks python3 and that the four service ports are usable.
+#   2. Creates a dedicated system user (root runs only).
+#   3. Copies the four services into services/ under the prefix.
+#      Existing config, tokens and data are preserved, so
+#      re-running is safe (idempotent).
+#
+# Layout under the dedicated user's home (~/ai-system/):
+#   services/   model-manager, agents, tools, web, shared/ (code only)
+#   workspace/  agents/adam (SOUL, USER, memory, sessions) and
+#               conversations/<agent>/<session>/attachments/
+#   data/       checkpoints/
+#   logs/       by owner: model-manager/ agents/ tools/ web/ engines/
+#   config/     system.json, engines.json, secrets.json (600)
+#   engines/    basalt/, ollama/ (downloaded binaries, no models)
+#   models/     basalt/, ollama/ (weights placeholder, not in git)
+#   4. Creates workspace directories and the first agent (Adam).
+#   5. Generates config/secrets.json (600) if missing, migrating
+#      legacy token files when they exist. Then prompts (hidden
+#      input) for a Tailscale auth key; Enter skips, and
+#      TAILSCALE_AUTH_KEY in the environment is the
+#      non-interactive alternative. The key is never printed.
+#   6. Writes config/system.json and config/engines.json if
+#      missing, with ports and paths for this install. Engine
+#      commands point at engines/; brains/models are manual.
+#   7. Writes systemd units (system units as root, user units
+#      otherwise), enables them so services return after reboot,
+#      and starts them.
+#
+# Examples:
+#   sudo ./install.sh                      # new disk, defaults
+#   ./install.sh --dry-run                 # show, change nothing
+#   ./install.sh --prefix /tmp/ai-test --port-base 19110 \
+#       --systemd none --start-now         # throwaway test install
+#   sudo ./install.sh --uninstall          # remove units, keep data
+#   sudo ./install.sh --uninstall --purge --yes
+set -euo pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SERVICES=(model-manager agents tools web tailnet)
+
+# Defaults depend on who runs it: root gets a system install with a
+# dedicated user; a normal user gets a home install for testing.
+if [ "$(id -u)" -eq 0 ]; then
+  PREFIX=""
+  RUN_USER="private-ai"
+  SYSTEMD_MODE="system"
+else
+  PREFIX=""
+  RUN_USER="$(id -un)"
+  SYSTEMD_MODE="user"
+fi
+PORT_BASE=18110
+DRY_RUN=0
+UNINSTALL=0
+PURGE=0
+YES=0
+START_NOW=0
+NO_START=0
+NO_ENGINES=0
+SKIP_TAILSCALE_KEY=0
+TAILSCALE_KEY_STATE="skipped"
+BASALT_VERSION="${BASALT_VERSION:-v0.11.0}"
+BASALT_DIR=""
+OLLAMA_DIR=""
+BASALT_START_CMD="${BASALT_START_CMD:-}"
+BASALT_STOP_CMD="${BASALT_STOP_CMD:-}"
+OLLAMA_START_CMD="${OLLAMA_START_CMD:-}"
+OLLAMA_STOP_CMD="${OLLAMA_STOP_CMD:-}"
+
+usage() {
+  sed -n '2,39p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+  cat <<'EOF'
+
+Options:
+  --prefix DIR        Install directory
+  --user NAME         Dedicated user (root runs only)
+  --port-base N       First port; services use N, N+1, N+2, N+3
+                      (model-manager, agents, web, tools)
+  --systemd MODE      system | user | none
+  --start-now         Without systemd: start services in background
+  --no-start          Install and enable, but do not start
+  --no-engines        Skip downloading Basalt/Ollama binaries
+  --skip-tailscale-key
+                      Do not prompt for a Tailscale auth key
+                      (interactive prompt: Enter also skips;
+                      non-interactive: set TAILSCALE_AUTH_KEY)
+  --basalt-dir DIR    Basalt weights directory (placeholder path)
+  --ollama-dir DIR    Ollama models directory (placeholder path)
+  --dry-run           Print what would happen, change nothing
+  --uninstall         Stop services, remove units, keep data
+  --purge --yes       With --uninstall: also delete the prefix
+  -h, --help          This help
+EOF
+}
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --prefix) PREFIX="$2"; PREFIX_SET=1; shift 2 ;;
+    --user) RUN_USER="$2"; shift 2 ;;
+    --port-base) PORT_BASE="$2"; shift 2 ;;
+    --systemd) SYSTEMD_MODE="$2"; shift 2 ;;
+    --start-now) START_NOW=1; shift ;;
+    --no-start) NO_START=1; shift ;;
+    --no-engines) NO_ENGINES=1; shift ;;
+    --skip-tailscale-key) SKIP_TAILSCALE_KEY=1; shift ;;
+    --basalt-dir) BASALT_DIR="$2"; shift 2 ;;
+    --ollama-dir) OLLAMA_DIR="$2"; shift 2 ;;
+    --dry-run) DRY_RUN=1; shift ;;
+    --uninstall) UNINSTALL=1; shift ;;
+    --purge) PURGE=1; shift ;;
+    --yes) YES=1; shift ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "unknown option: $1" >&2; usage >&2; exit 2 ;;
+  esac
+done
+
+PREFIX_SET="${PREFIX_SET:-0}"
+if [ "$PREFIX_SET" -eq 0 ]; then
+  if [ "$(id -u)" -eq 0 ]; then
+    # Dedicated user's home, e.g. /home/private-ai/ai-system
+    USER_HOME="$(getent passwd "$RUN_USER" 2>/dev/null | cut -d: -f6)"
+    [ -n "$USER_HOME" ] || USER_HOME="/home/$RUN_USER"
+    PREFIX="$USER_HOME/ai-system"
+  else
+    PREFIX="$HOME/ai-system"
+  fi
+fi
+case "$SYSTEMD_MODE" in system|user|none) ;; *)
+  echo "--systemd must be system, user or none" >&2; exit 2 ;;
+esac
+if [ "$SYSTEMD_MODE" = system ] && [ "$(id -u)" -ne 0 ]; then
+  echo "system units need root; re-run with sudo or --systemd user" >&2
+  exit 2
+fi
+PREFIX="$(mkdir -p "$(dirname "$PREFIX")" 2>/dev/null; cd "$(dirname "$PREFIX")" && pwd)/$(basename "$PREFIX")"
+[ -n "$BASALT_DIR" ] || BASALT_DIR="$PREFIX/models/basalt"
+[ -n "$OLLAMA_DIR" ] || OLLAMA_DIR="$PREFIX/models/ollama"
+
+say() { printf '%s\n' "$*"; }
+run() {
+  if [ "$DRY_RUN" -eq 1 ]; then printf 'DRY-RUN: %s\n' "$*"; else "$@"; fi
+}
+unit_name() { echo "private-ai-$1.service"; }
+unit_dir() {
+  if [ "$SYSTEMD_MODE" = system ]; then echo /etc/systemd/system;
+  else echo "$HOME/.config/systemd/user"; fi
+}
+systemctl_cmd() {
+  if [ "$SYSTEMD_MODE" = system ]; then systemctl "$@";
+  else systemctl --user "$@"; fi
+}
+
+# ---------------------------------------------------------------- checks
+check_python() {
+  command -v python3 >/dev/null || { echo "python3 not found" >&2; exit 1; }
+  python3 - <<'PY'
+import sys
+if sys.version_info < (3, 10):
+    raise SystemExit(f"python 3.10+ required, got {sys.version.split()[0]}")
+print(f"python3 {sys.version.split()[0]} ok")
+PY
+}
+
+check_ports() {
+  # A port already held by our own running unit is fine on re-run.
+  # Any other listener is a real conflict and stops the install.
+  local i port svc
+  for i in 0 1 2 3; do
+    port=$((PORT_BASE + i))
+    case $i in
+      0) svc=model-manager ;; 1) svc=agents ;;
+      2) svc=web ;; 3) svc=tools ;;
+    esac
+    if [ "$SYSTEMD_MODE" != none ] && systemctl_cmd is-active --quiet "$(unit_name "$svc")" 2>/dev/null; then
+      say "port $port: $(unit_name "$svc") already running, ok"
+      continue
+    fi
+    if [ -f "$PREFIX/logs/$svc/service.pid" ] && kill -0 "$(cat "$PREFIX/logs/$svc/service.pid")" 2>/dev/null; then
+      say "port $port: $svc already running from this prefix, ok"
+      continue
+    fi
+    if ! python3 - "$port" <<'PY'
+import socket, sys
+s = socket.socket()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+try:
+    s.bind(("127.0.0.1", int(sys.argv[1])))
+except OSError:
+    raise SystemExit(1)
+finally:
+    s.close()
+PY
+    then
+      echo "port $port is already in use by something else" >&2
+      echo "pick another --port-base or stop that process first" >&2
+      exit 1
+    fi
+    say "port $port free"
+  done
+}
+
+# ---------------------------------------------------------------- uninstall
+uninstall() {
+  say "uninstalling from $PREFIX (systemd: $SYSTEMD_MODE)"
+  if [ "$SYSTEMD_MODE" != none ]; then
+    local svc
+    for svc in web agents tools model-manager; do
+      run systemctl_cmd disable --now "$(unit_name "$svc")" 2>/dev/null || true
+      run rm -f "$(unit_dir)/$(unit_name "$svc")"
+    done
+    run systemctl_cmd daemon-reload || true
+  fi
+  # Background test installs keep pid files in logs/.
+  local pidfile
+  for pidfile in "$PREFIX"/logs/*/*.pid "$PREFIX"/logs/*.pid; do
+    [ -e "$pidfile" ] || continue
+    if kill -0 "$(cat "$pidfile")" 2>/dev/null; then
+      say "stopping $pidfile pid $(cat "$pidfile")"
+      run kill "$(cat "$pidfile")" || true
+    fi
+    run rm -f "$pidfile"
+  done
+  if [ "$PURGE" -eq 1 ]; then
+    if [ "$YES" -ne 1 ]; then
+      echo "--purge deletes $PREFIX; add --yes to confirm" >&2; exit 2
+    fi
+    case "$PREFIX" in /|/opt|/home|"$HOME")
+      echo "refusing to purge $PREFIX" >&2; exit 2 ;;
+    esac
+    run rm -rf "$PREFIX"
+    say "purged $PREFIX"
+  else
+    say "data, config and tokens kept in $PREFIX"
+  fi
+}
+
+# ---------------------------------------------------------------- install
+create_user() {
+  if [ "$(id -u)" -ne 0 ]; then
+    say "not root: running as $RUN_USER, no dedicated user created"
+    return
+  fi
+  if id "$RUN_USER" >/dev/null 2>&1; then
+    say "user $RUN_USER exists"
+  else
+    say "creating system user $RUN_USER"
+    run useradd --system --home-dir "$(dirname "$PREFIX")" --create-home --shell /usr/sbin/nologin "$RUN_USER"
+  fi
+}
+
+copy_services() {
+  local svc
+  # shared/central_config.py is the single copy every service loads.
+  say "copying shared -> $PREFIX/services/shared"
+  run mkdir -p "$PREFIX/services/shared"
+  if [ "$DRY_RUN" -eq 0 ]; then
+    (cd "$SCRIPT_DIR/shared" && tar cf - --exclude=__pycache__ --exclude='*.pyc' .) \
+      | (cd "$PREFIX/services/shared" && tar xf -)
+  fi
+  for svc in "${SERVICES[@]}"; do
+    [ -d "$SCRIPT_DIR/$svc" ] || { echo "missing $SCRIPT_DIR/$svc" >&2; exit 1; }
+    say "copying $svc -> $PREFIX/services/$svc"
+    run mkdir -p "$PREFIX/services/$svc"
+    if [ "$DRY_RUN" -eq 0 ]; then
+      # Code only: central config is generated/preserved separately,
+      # caches and reference images do not belong in an install.
+      (cd "$SCRIPT_DIR/$svc" && tar cf - \
+        --exclude=__pycache__ --exclude='*.pyc' \
+        --exclude=config.json --exclude=reference --exclude='*.bak*' .) \
+        | (cd "$PREFIX/services/$svc" && tar xf -)
+    fi
+  done
+}
+
+create_directories() {
+  local dir
+  for dir in services workspace workspace/agents workspace/agents/adam \
+             workspace/agents/adam/memory workspace/agents/adam/sessions \
+             workspace/conversations data data/checkpoints data/tailnet \
+             logs logs/model-manager logs/agents logs/tools logs/web logs/tailnet \
+             logs/engines config engines engines/basalt engines/ollama \
+             models models/basalt models/ollama; do
+    run mkdir -p "$PREFIX/$dir"
+  done
+  # First agent files, only if missing: never overwrite memory.
+  if [ "$DRY_RUN" -eq 0 ]; then
+    local adam="$PREFIX/workspace/agents/adam"
+    [ -f "$adam/SOUL.md" ] || cat > "$adam/SOUL.md" <<'EOF'
+# אדם
+
+אישיות טכנית וישירה. עונה בעברית, קצר ולעניין, בלי תפריט פתיחה.
+EOF
+    [ -f "$adam/USER.md" ] || printf '# המשתמש\n\n' > "$adam/USER.md"
+    [ -f "$adam/memory/MEMORY.md" ] || printf '# זיכרון\n\n' > "$adam/memory/MEMORY.md"
+  fi
+}
+
+create_secrets() {
+  # One secrets file, mode 600, never in git. Legacy token files
+  # from an older install are migrated, values preserved.
+  if [ -s "$PREFIX/config/secrets.json" ]; then
+    say "config/secrets.json exists, keeping it"
+  elif [ "$DRY_RUN" -eq 1 ]; then
+    say "DRY-RUN: generate config/secrets.json (600)"
+  else
+    say "generating config/secrets.json"
+    PREFIX="$PREFIX" python3 - <<'PYEOF'
+import json, os, secrets
+prefix = os.environ["PREFIX"]
+values = {}
+for key, legacy in (("internal_token", ".internal-token"),
+                    ("root_token", ".root-token"),
+                    ("csrf_token", ".csrf-token")):
+    for candidate in (os.path.join(prefix, "config", legacy),
+                      os.path.join(prefix, legacy)):
+        try:
+            with open(candidate, encoding="utf-8") as f:
+                values[key] = f.read().strip()
+            if values[key]:
+                break
+        except OSError:
+            pass
+    values.setdefault(key, secrets.token_hex(32))
+path = os.path.join(prefix, "config", "secrets.json")
+with open(path, "w", encoding="utf-8") as f:
+    json.dump(values, f, indent=2)
+    f.write("\n")
+PYEOF
+  fi
+  run chmod 600 "$PREFIX/config/secrets.json"
+}
+
+prompt_tailscale_auth_key() {
+  # One-time tailnet join key. Sources, in order:
+  #   1. --skip-tailscale-key: never prompt, keep whatever exists.
+  #   2. TAILSCALE_AUTH_KEY env var: non-interactive installs.
+  #   3. Existing non-empty key in secrets.json: keep, no prompt.
+  #   4. Interactive hidden prompt; Enter skips.
+  # The key is passed to python via the environment (never argv,
+  # which is visible in ps) and is never printed.
+  local secrets_file="$PREFIX/config/secrets.json"
+  if [ "$SKIP_TAILSCALE_KEY" -eq 1 ]; then
+    say "Tailscale auth key: skipped (--skip-tailscale-key)"
+    return
+  fi
+  if [ "$DRY_RUN" -eq 1 ]; then
+    if [ -n "${TAILSCALE_AUTH_KEY:-}" ]; then
+      say "DRY-RUN: write Tailscale auth key from TAILSCALE_AUTH_KEY to config/secrets.json (600)"
+    else
+      say "DRY-RUN: prompt for Tailscale auth key (hidden input, Enter skips)"
+    fi
+    TAILSCALE_KEY_STATE="dry-run"
+    return
+  fi
+
+  local key="${TAILSCALE_AUTH_KEY:-}"
+  if [ -z "$key" ] && [ -s "$secrets_file" ]; then
+    # Keep an existing key without prompting again on re-run.
+    if SECRETS_FILE="$secrets_file" python3 - <<'PYEOF'
+import json, os, sys
+try:
+    with open(os.environ["SECRETS_FILE"], encoding="utf-8") as f:
+        values = json.load(f)
+except (OSError, ValueError):
+    sys.exit(1)
+sys.exit(0 if str(values.get("tailscale_auth_key") or "").strip() else 1)
+PYEOF
+    then
+      say "Tailscale auth key: already in config/secrets.json, keeping it"
+      TAILSCALE_KEY_STATE="existing"
+      return
+    fi
+  fi
+
+  if [ -z "$key" ]; then
+    if [ -t 0 ]; then
+      say "Tailnet (local tsnet process, no system Tailscale) needs a"
+      say "one-time auth key: Tailscale admin -> Settings -> Keys."
+      # -s: hidden input, the key does not echo to the terminal.
+      read -r -s -p "Tailscale auth key (Enter to skip): " key || key=""
+      printf '\n'
+    else
+      say "Tailscale auth key: no terminal and no TAILSCALE_AUTH_KEY, skipping"
+      return
+    fi
+  fi
+  # Trim surrounding whitespace from a pasted key.
+  key="$(printf '%s' "$key" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')"
+  if [ -z "$key" ]; then
+    say "Tailscale auth key: skipped"
+    return
+  fi
+  case "$key" in
+    tskey-*) ;;
+    *) say "warning: key does not start with tskey-, saving it anyway" ;;
+  esac
+
+  SECRETS_FILE="$secrets_file" TAILSCALE_AUTH_KEY_VALUE="$key" python3 - <<'PYEOF'
+import json, os, tempfile
+path = os.environ["SECRETS_FILE"]
+values = {}
+if os.path.exists(path):
+    with open(path, encoding="utf-8") as f:
+        values = json.load(f)
+values["tailscale_auth_key"] = os.environ["TAILSCALE_AUTH_KEY_VALUE"]
+# Atomic replace in the same directory, mode 600 from the start,
+# so the key is never briefly world-readable.
+fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".secrets-")
+try:
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        json.dump(values, f, indent=2)
+        f.write("\n")
+    os.replace(tmp, path)
+except BaseException:
+    try:
+        os.unlink(tmp)
+    except OSError:
+        pass
+    raise
+PYEOF
+  unset key
+  chmod 600 "$secrets_file"
+  say "Tailscale auth key saved to config/secrets.json (600)"
+  TAILSCALE_KEY_STATE="saved"
+}
+
+write_configs() {
+  # Central three files. system.json and engines.json are written
+  # from the repo templates with this install's ports and paths;
+  # existing files are kept exactly as they are (idempotent).
+  if [ "$DRY_RUN" -eq 1 ]; then
+    say "DRY-RUN: write missing config/system.json and config/engines.json"
+    return
+  fi
+  # Engine commands point at downloaded binaries. Basalt model file
+  # is manual: start_cmd expects the first .basalt in models/basalt.
+  if [ "$NO_ENGINES" -eq 0 ]; then
+    [ -n "$BASALT_START_CMD" ] || BASALT_START_CMD="cd $PREFIX/engines/basalt && LD_LIBRARY_PATH=$PREFIX/engines/basalt/.venv/lib/python3.14/site-packages/nvidia/cu13/lib bin/basalt serve --model $BASALT_DIR/model.basalt --host 127.0.0.1 --port 18106 --ple-io direct --ram-reserve-mib 4096 --max-context 524288 --max-running 1 --vision"
+    [ -n "$BASALT_STOP_CMD" ] || BASALT_STOP_CMD="pkill -f 'bin/basalt serve' || true"
+    [ -n "$OLLAMA_START_CMD" ] || OLLAMA_START_CMD="OLLAMA_HOST=127.0.0.1:11434 OLLAMA_MODELS=$OLLAMA_DIR $PREFIX/engines/ollama/bin/ollama serve"
+    [ -n "$OLLAMA_STOP_CMD" ] || OLLAMA_STOP_CMD="pkill -f 'ollama serve' || true"
+  fi
+  PREFIX="$PREFIX" PORT_BASE="$PORT_BASE" \
+  BASALT_DIR="$BASALT_DIR" OLLAMA_DIR="$OLLAMA_DIR" \
+  BASALT_START_CMD="$BASALT_START_CMD" BASALT_STOP_CMD="$BASALT_STOP_CMD" \
+  OLLAMA_START_CMD="$OLLAMA_START_CMD" OLLAMA_STOP_CMD="$OLLAMA_STOP_CMD" \
+  SOURCE_DIR="$SCRIPT_DIR" python3 - <<'PYEOF'
+import json, os
+
+prefix = os.environ["PREFIX"]
+base = int(os.environ["PORT_BASE"])
+
+def load_template(name):
+    with open(os.path.join(os.environ["SOURCE_DIR"], "config", name),
+              encoding="utf-8") as f:
+        return json.load(f)
+
+def save(name, doc):
+    path = os.path.join(prefix, "config", name)
+    if os.path.exists(path):
+        print(f"config/{name} exists, keeping it")
+        return
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(doc, f, ensure_ascii=False, indent=2)
+        f.write("\n")
+    print(f"wrote config/{name}")
+
+system = load_template("system.json")
+system["ports"] = {"model-manager": base, "agents": base + 1,
+                   "web": base + 2, "tools": base + 3}
+# Paths stay relative to the prefix (system root). Agents: one
+# agent, Adam. Root is a per-chat switch, not an agent.
+system["agents"] = [{
+    "id": "adam", "name": "אדם", "root": False, "root_capable": True,
+    "tools": ["read_file", "write_file", "edit_file", "list_dir",
+              "exec", "web_search", "web_fetch"],
+    "model": "basalt-qwen4",
+}]
+save("system.json", system)
+
+engines = load_template("engines.json")
+basalt = engines["engines"].setdefault("basalt", {})
+basalt["weights_dir"] = os.environ["BASALT_DIR"]
+basalt["start_cmd"] = os.environ["BASALT_START_CMD"]
+basalt["stop_cmd"] = os.environ["BASALT_STOP_CMD"]
+ollama = engines["engines"].setdefault("ollama", {})
+ollama["weights_dir"] = os.environ["OLLAMA_DIR"]
+ollama["start_cmd"] = os.environ["OLLAMA_START_CMD"]
+ollama["stop_cmd"] = os.environ["OLLAMA_STOP_CMD"]
+save("engines.json", engines)
+PYEOF
+}
+
+
+download_engines() {
+  # Binaries only, into engines/. Brains/models are manual (David).
+  # Basalt pinned v0.11.0, jesdga95/basalt release archive.
+  # Ollama official linux amd64 tarball. No system install.
+  if [ "$NO_ENGINES" -eq 1 ]; then say "engines skipped (--no-engines)"; return; fi
+  if [ "$DRY_RUN" -eq 1 ]; then
+    say "DRY-RUN: download Basalt $BASALT_VERSION -> $PREFIX/engines/basalt"
+    say "DRY-RUN: download Ollama -> $PREFIX/engines/ollama"
+    return
+  fi
+  command -v curl >/dev/null || { echo "curl required for engines" >&2; exit 1; }
+  if [ -x "$PREFIX/engines/basalt/bin/basalt" ]; then
+    say "Basalt already in engines/basalt, keeping"
+  else
+    say "downloading Basalt $BASALT_VERSION"
+    mkdir -p "$PREFIX/engines/basalt"
+    curl -fL -o "$PREFIX/engines/basalt.tar.gz" \
+      "https://github.com/jesdga95/basalt/releases/download/$BASALT_VERSION/basalt-$BASALT_VERSION-linux-x64.tar.gz"
+    tar -xzf "$PREFIX/engines/basalt.tar.gz" -C "$PREFIX/engines/basalt" --strip-components=1
+    rm -f "$PREFIX/engines/basalt.tar.gz"
+    say "Basalt binary ready; Python env (uv sync + cuBLAS) still manual if doctor asks"
+  fi
+  if [ -x "$PREFIX/engines/ollama/bin/ollama" ]; then
+    say "Ollama already in engines/ollama, keeping"
+  else
+    say "downloading Ollama"
+    mkdir -p "$PREFIX/engines/ollama"
+    curl -fL -o "$PREFIX/engines/ollama.tgz" \
+      "https://ollama.com/download/ollama-linux-amd64.tgz"
+    tar -xzf "$PREFIX/engines/ollama.tgz" -C "$PREFIX/engines/ollama"
+    rm -f "$PREFIX/engines/ollama.tgz"
+  fi
+}
+
+install_venv() {
+  # RoleForge from PyPI in a local venv: embedded tsnet helper,
+  # no system Tailscale install. Brains/models stay manual.
+  if [ "$DRY_RUN" -eq 1 ]; then say "DRY-RUN: venv + pip install roleforge-core"; return; fi
+  if [ ! -x "$PREFIX/venv/bin/python" ]; then
+    say "creating venv and installing roleforge-core"
+    python3 -m venv "$PREFIX/venv"
+  fi
+  "$PREFIX/venv/bin/pip" install -q --upgrade roleforge-core
+  "$PREFIX/venv/bin/python" -c "import roleforge; print('roleforge ok')"
+}
+
+write_units() {
+  [ "$SYSTEMD_MODE" = none ] && { say "systemd none: no units written"; return; }
+  run mkdir -p "$(unit_dir)"
+  local svc after wants
+  for svc in "${SERVICES[@]}"; do
+    case "$svc" in
+      model-manager|tools) after="network.target"; wants="" ;;
+      agents) after="network.target private-ai-model-manager.service private-ai-tools.service"
+              wants="private-ai-model-manager.service private-ai-tools.service" ;;
+      tailnet) after="network.target private-ai-web.service"; wants="private-ai-web.service" ;;
+      web) after="network.target private-ai-agents.service private-ai-model-manager.service"
+           wants="private-ai-agents.service private-ai-model-manager.service" ;;
+    esac
+    say "writing $(unit_dir)/$(unit_name "$svc")"
+    if [ "$DRY_RUN" -eq 0 ]; then
+      {
+        echo "[Unit]"
+        echo "Description=Private AI $svc"
+        echo "After=$after"
+        [ -n "$wants" ] && echo "Wants=$wants"
+        echo
+        echo "[Service]"
+        echo "Type=simple"
+        [ "$SYSTEMD_MODE" = system ] && echo "User=$RUN_USER"
+        echo "WorkingDirectory=$PREFIX/services/$svc"
+        if [ "$svc" = tailnet ]; then
+          echo "ExecStart=$PREFIX/venv/bin/python $PREFIX/services/$svc/manager.py $PREFIX/config"
+          echo "RestartPreventExitStatus=78"
+        else
+          echo "ExecStart=/usr/bin/env python3 $PREFIX/services/$svc/manager.py $PREFIX/config"
+        fi
+        echo "Environment=PYTHONUNBUFFERED=1"
+        echo "Environment=AI_SYSTEM_CONFIG_DIR=$PREFIX/config"
+        echo "StandardOutput=append:$PREFIX/logs/$svc/service.log"
+        echo "StandardError=append:$PREFIX/logs/$svc/service.log"
+        echo "Restart=on-failure"
+        echo "RestartSec=3"
+        echo
+        echo "[Install]"
+        if [ "$SYSTEMD_MODE" = system ]; then
+          echo "WantedBy=multi-user.target"
+        else
+          echo "WantedBy=default.target"
+        fi
+      } > "$(unit_dir)/$(unit_name "$svc")"
+    fi
+  done
+  run systemctl_cmd daemon-reload
+  for svc in "${SERVICES[@]}"; do
+    run systemctl_cmd enable "$(unit_name "$svc")"
+  done
+  if [ "$NO_START" -eq 0 ]; then
+    for svc in model-manager tools agents web tailnet; do
+      say "starting $(unit_name "$svc")"
+      run systemctl_cmd restart "$(unit_name "$svc")"
+    done
+  fi
+}
+
+start_background() {
+  # Test mode without systemd: same services, pid files in logs/.
+  local svc
+  for svc in model-manager tools agents web; do
+    if [ -f "$PREFIX/logs/$svc/service.pid" ] && kill -0 "$(cat "$PREFIX/logs/$svc/service.pid")" 2>/dev/null; then
+      say "$svc already running, pid $(cat "$PREFIX/logs/$svc/service.pid")"
+      continue
+    fi
+    say "starting $svc in background"
+    if [ "$DRY_RUN" -eq 0 ]; then
+      mkdir -p "$PREFIX/logs/$svc"
+      (cd "$PREFIX/services/$svc" && AI_SYSTEM_CONFIG_DIR="$PREFIX/config" \
+        exec nohup python3 manager.py "$PREFIX/config" \
+        >> "$PREFIX/logs/$svc/service.log" 2>&1 < /dev/null) &
+      echo $! > "$PREFIX/logs/$svc/service.pid"
+    fi
+  done
+}
+
+fix_ownership() {
+  if [ "$(id -u)" -eq 0 ]; then
+    run chown -R "$RUN_USER:$RUN_USER" "$PREFIX"
+    # Secrets stay 600 even after the recursive chown.
+    run chmod 600 "$PREFIX/config/secrets.json"
+  fi
+}
+
+print_next_steps() {
+  cat <<EOF
+
+Installed in $PREFIX
+  model-manager  http://127.0.0.1:$PORT_BASE/status
+  agents         http://127.0.0.1:$((PORT_BASE + 1))/status
+  web            http://127.0.0.1:$((PORT_BASE + 2))/
+  tools          http://127.0.0.1:$((PORT_BASE + 3))/status
+
+Next steps on a new disk:
+  1. Engines are in $PREFIX/engines/ (unless --no-engines).
+     Brains/models are manual, put weights in:
+       $BASALT_DIR
+       $OLLAMA_DIR
+  2. Check start_cmd/stop_cmd in $PREFIX/config/engines.json;
+     Basalt expects $BASALT_DIR/model.basalt (rename/symlink yours).
+  3. Tailnet is a local tsnet process (RoleForge), no system
+     Tailscale. Auth key state: $TAILSCALE_KEY_STATE.
+     If skipped, re-run this script and paste the key at the
+     prompt (or set TAILSCALE_AUTH_KEY), enable HTTPS certs in
+     Tailscale admin, then: systemctl restart private-ai-tailnet
+  4. Re-running this script is safe: config, tokens and data stay.
+EOF
+  cat <<LAYOUT
+
+Layout:
+  $PREFIX/services/   code
+  $PREFIX/workspace/  agents, memory/sessions, conversations
+  $PREFIX/data/       checkpoints
+  $PREFIX/logs/       by owner: model-manager agents tools web engines
+  $PREFIX/config/     system.json engines.json secrets.json (600)
+  $PREFIX/engines/    Basalt/Ollama binaries
+  $PREFIX/models/     model weights placeholder
+LAYOUT
+  if [ "$SYSTEMD_MODE" != none ]; then
+    echo "Services are enabled in systemd and return after reboot."
+  fi
+}
+
+main() {
+  say "private AI install: prefix=$PREFIX user=$RUN_USER ports=$PORT_BASE-$((PORT_BASE + 3)) systemd=$SYSTEMD_MODE dry-run=$DRY_RUN"
+  check_python
+  if [ "$UNINSTALL" -eq 1 ]; then uninstall; exit 0; fi
+  check_ports
+  create_user
+  run mkdir -p "$PREFIX"
+  copy_services
+  create_directories
+  create_secrets
+  prompt_tailscale_auth_key
+  download_engines
+  write_configs
+  install_venv
+  fix_ownership
+  write_units
+  if [ "$SYSTEMD_MODE" = none ] && [ "$START_NOW" -eq 1 ] && [ "$NO_START" -eq 0 ]; then
+    start_background
+  fi
+  print_next_steps
+}
+
+main

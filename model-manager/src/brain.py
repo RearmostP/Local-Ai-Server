@@ -4,8 +4,9 @@ Agents ask the model manager for a brain. They never talk to an
 engine directly, and they do not know which engine runs behind it.
 """
 import json
-import sys
 import urllib.request
+
+from errors import log_private
 
 
 def loaded_engine(engines):
@@ -13,9 +14,10 @@ def loaded_engine(engines):
     for name, state in engines.state.items():
         if state["state"] != "loaded" or name not in ("basalt", "ollama"):
             continue
-        if state.get("local_only") is False:
-            # Exposed engine: refresh already scheduled its stop.
-            # Do not route chat through it meanwhile.
+        if state.get("local_only") is not True:
+            # Exposed or unverifiable engine (fail closed):
+            # refresh already scheduled its stop. Do not route
+            # chat through it meanwhile.
             continue
         return name
     return None
@@ -46,8 +48,7 @@ def chat(engines, messages, model=None, tools=None):
             result = json.loads(response.read())
     except Exception as error:
         # Detail (URL, raw HTTP error) to the private log only.
-        print(f"model-manager: engine {name} chat failed: {error!r}",
-              file=sys.stderr, flush=True)
+        log_private(f"engine {name} chat failed", error)
         return {"error": f"engine {name} failed"}
 
     try:
