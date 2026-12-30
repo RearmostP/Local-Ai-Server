@@ -1,4 +1,4 @@
-/* הגדרות מחוברות: חומרה אמיתית ואג'נטים. מנועים ב-js/engines.js */
+/* הגדרות מחוברות: חומרה אמיתית. אג'נטים ב-js/agents.js, מנועים ב-js/engines.js */
 function openSettings() {
   if (isMobile()) toggleSidebar(false);
   document.getElementById('settingsOverlay').classList.add('open');
@@ -51,8 +51,16 @@ function syncLoadingPolling() {
   else stopSettingsPolling('loading');
 }
 function settingsBack() {
-  if (AppState.settingsView === 'home') closeSettings();
-  else openSettingsView('home', 'הגדרות');
+  /* חלונות יצירה/עריכה של אג'נט חוזרים לרשימת האג'נטים,
+     לא ישר לבית ההגדרות */
+  if (AppState.settingsView === 'agent-create' ||
+      AppState.settingsView === 'agent-edit') {
+    openSettingsView('agents', 'ניהול אג׳נטים');
+  } else if (AppState.settingsView === 'home') {
+    closeSettings();
+  } else {
+    openSettingsView('home', 'הגדרות');
+  }
 }
 function setBar(id, pct){
   const el = document.getElementById(id);
@@ -98,15 +106,27 @@ async function refreshSettings(){
   }
 }
 async function refreshSettingsOnce(){
-  try {
-    const [status, memory, agents] = await Promise.all([
-      apiGet('/api/status'), apiGet('/api/memory'), apiGet('/api/agents'),
-    ]);
-    AppState.engines = status || {};
+  /* כל חלק בנפרד: כשל מדידת חומרה לא מוחק מנועים/אג'נטים,
+     וכשל סטטוס לא מוחק חומרה. קודם Promise.all אחד נכשל
+     והכול הוצג "לא נמדד" גם כשהשרת ענה חלקית. */
+  const [statusR, memoryR, agentsR] = await Promise.allSettled([
+    apiGet('/api/status', {timeoutMs: 10000}),
+    apiGet('/api/memory', {timeoutMs: 10000}),
+    apiGet('/api/agents', {timeoutMs: 10000}),
+  ]);
+  const anyOk = [statusR, memoryR, agentsR]
+    .some(r => r.status === 'fulfilled');
+  if (statusR.status === 'fulfilled') {
+    AppState.engines = statusR.value || {};
     syncLoadingPolling();
     renderEngines();
-    renderAgents(agents.agents || []);
-    setText('connStatus', 'מחובר');
+  }
+  if (agentsR.status === 'fulfilled') {
+    renderAgents(agentsR.value.agents || []);
+  }
+  setText('connStatus', anyOk ? 'מחובר' : 'לא מחובר');
+  if (memoryR.status === 'fulfilled') {
+    const memory = memoryR.value;
     /* VRAM: "used MiB, total MiB". בלי התאמה = לא נמדד, לא ערך ישן */
     const vram = String(memory.vram_total || '');
     const m = vram.match(/([\d,]+)\s*MiB,\s*([\d,]+)\s*MiB/);
@@ -116,8 +136,14 @@ async function refreshSettingsOnce(){
       setText('vramVal', (vramUsed/1024).toFixed(1) + ' / ' +
         (vramTotal/1024).toFixed(1) + ' GB');
       setBar('vramBar', vramUsed / vramTotal * 100);
-      setText('gpuLoad', Math.round(vramUsed / vramTotal * 100) + '% VRAM');
-      setBar('gpuBar', vramUsed / vramTotal * 100);
+      /* עומס GPU אמיתי מ-nvidia-smi, נפילה לאחוז VRAM בשרת ישן */
+      const util = typeof memory.gpu_util_percent === 'number'
+        ? memory.gpu_util_percent : null;
+      setText('gpuLoad', util !== null
+        ? Math.round(util) + '%'
+        : Math.round(vramUsed / vramTotal * 100) + '% VRAM');
+      setBar('gpuBar', util !== null
+        ? util : vramUsed / vramTotal * 100);
     } else {
       setText('vramVal', 'לא נמדד');
       setBar('vramBar', 0);
@@ -138,17 +164,17 @@ async function refreshSettingsOnce(){
       setBar('ramBar', 0);
     }
     renderCpu(memory.cpu);
-    return true;
-  } catch (e) {
-    /* apiGet זורק על שגיאת HTTP: לא "מחובר", בלי חומרה/מנועים ישנים.
-       סיבת 'loading' לא נסגרת כאן: כשל לא מוכיח שהטעינה
-       הסתיימה, וה-polling ינסה שוב עד סטטוס מוצלח. */
-    setText('connStatus', 'לא מחובר');
+  } else {
+    /* מדידת חומרה נכשלה: לא משאירים מספרים ישנים, אבל
+       מנועים/אג'נטים שענו נשארים. סיבת 'loading' לא נסגרת
+       כאן: כשל לא מוכיח שהטעינה הסתיימה. */
+    clearHardware();
+  }
+  if (statusR.status !== 'fulfilled') {
     AppState.engines = {};
     renderEngines();
-    clearHardware();
-    return false;
   }
+  return anyOk;
 }
 function renderCpu(cpu){
   /* CPU אמיתי מ-/proc/stat בשרת: אחוז כולל, ליבות, טמפרטורה */
@@ -187,61 +213,8 @@ function renderCpu(cpu){
       Math.round(Math.max(...cores)) + '%'
     : '');
 }
-function renderAgents(list){
-  AppState.agents = list.filter(a => !a.root);
-  const box = document.getElementById('agentList');
-  if (!box) return;
-  box.innerHTML = '';
-  AppState.agents.forEach(a => {
-    const b = document.createElement('button');
-    b.className = 'menu-row';
-    b.style.width = '100%';
-    b.innerHTML = '<div class="menu-row-main"><div><div class="row-title"></div>' +
-      '<div class="row-sub"></div></div></div>' +
-      (a.id === AppState.agent ? '<span>✓</span>' : '');
-    b.querySelector('.row-title').textContent = a.name;
-    b.querySelector('.row-sub').textContent = a.root_capable ? 'כל הכלים · Root אפשרי' : 'כל הכלים';
-    b.onclick = () => {
-      if (a.id !== AppState.agent) {
-        /* אג'נט חדש = שיחה חדשה: לא שולחים לו session של אג'נט אחר */
-        AppState.session = 'web-' + Date.now();
-        clearAttachment();
-        document.getElementById('messagesContainer').innerHTML =
-          '<div class="empty-chat">שיחה חדשה מוכנה.</div>';
-      }
-      AppState.agent = a.id;
-      AppState.agentName = a.name;
-      resetModelContext('agent');
-      showToast('האג׳נט הפעיל: ' + a.name);
-      renderAgents(list);
-      loadHistory();
-    };
-    box.appendChild(b);
-  });
-}
+
 async function checkConnection(){
   await refreshSettings();
   showToast('מצב חיבור: ' + document.getElementById('connStatus').textContent);
-}
-
-/* יצירת אג'נט חדש: אישיות נפרדת, תיקייה משלו בשרת */
-async function createAgent() {
-  const id = document.getElementById('newAgentId').value.trim();
-  const name = document.getElementById('newAgentName').value.trim();
-  const personality = document.getElementById('newAgentPersonality').value;
-  const rootCapable = document.getElementById('newAgentRoot').checked;
-  if (!id || !name) { showToast('צריך מזהה ושם לאג׳נט'); return; }
-  try {
-    const data = await apiPost('/api/agents/create',
-      {id, name, personality, root_capable: rootCapable});
-    if (data.created) {
-      showToast('האג׳נט נוצר: ' + name);
-      document.getElementById('newAgentId').value = '';
-      document.getElementById('newAgentName').value = '';
-      document.getElementById('newAgentPersonality').value = '';
-      await refreshSettings();
-    } else {
-      showToast('היצירה נכשלה: ' + (data.error || 'שגיאה'));
-    }
-  } catch (e) { showToast('היצירה נכשלה, החיבור לשרת נכשל'); }
 }

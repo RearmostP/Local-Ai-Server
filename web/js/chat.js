@@ -13,12 +13,82 @@ function addUserMessage(text){
   el.firstChild.textContent = text;
   c.appendChild(el); scrollMessages();
 }
+/* העתקה ללוח: Clipboard API כשאפשר, נפילה ל-textarea זמני
+   עם execCommand לדפדפנים/הקשרים בלי הרשאת clipboard. */
+async function copyText(text){
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+    throw new Error('clipboard unavailable');
+  } catch (e) {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    ta.setSelectionRange(0, ta.value.length);
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch (err) { ok = false; }
+    ta.remove();
+    return ok;
+  }
+}
+const COPY_ICON = '<svg class="icon-sm" fill="none" stroke="currentColor" ' +
+  'stroke-width="1.8" viewBox="0 0 24 24"><rect x="9" y="9" width="11" ' +
+  'height="11" rx="2"/><path stroke-linecap="round" ' +
+  'd="M5 15V6a2 2 0 0 1 2-2h9"/></svg>';
+const CHECK_ICON = '<svg class="icon-sm" fill="none" stroke="currentColor" ' +
+  'stroke-width="2.2" viewBox="0 0 24 24"><path stroke-linecap="round" ' +
+  'stroke-linejoin="round" d="m5 13 4 4L19 7"/></svg>';
+function makeCopyButton(getText, label, className){
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = className;
+  btn.title = label;
+  btn.setAttribute('aria-label', label);
+  btn.innerHTML = COPY_ICON;
+  btn.onclick = async () => {
+    const ok = await copyText(getText());
+    if (!ok) { showToast('ההעתקה נכשלה'); return; }
+    btn.innerHTML = CHECK_ICON;
+    btn.classList.add('copied');
+    showToast('הועתק');
+    setTimeout(() => {
+      btn.innerHTML = COPY_ICON;
+      btn.classList.remove('copied');
+    }, 1600);
+  };
+  return btn;
+}
 function addAgentMessage(text){
   const c = document.getElementById('messagesContainer');
   const el = document.createElement('div');
   el.className = 'msg-wrap';
   el.innerHTML = '<div class="msg-text md"></div>';
-  el.firstChild.innerHTML = markdown(text);
+  const body = el.firstChild;
+  body.innerHTML = markdown(text);
+  /* כפתור העתקה לכל בלוק קוד: מעתיק את הקוד הגולמי בלבד,
+     בלי תגיות הצביעה של highlight.js (textContent). */
+  body.querySelectorAll('pre').forEach(pre => {
+    const wrap = document.createElement('div');
+    wrap.className = 'code-block';
+    pre.parentNode.insertBefore(wrap, pre);
+    wrap.appendChild(pre);
+    wrap.appendChild(makeCopyButton(
+      () => (pre.querySelector('code') || pre).textContent,
+      'העתק קוד', 'copy-btn copy-code-btn'));
+  });
+  /* כפתור העתקת הודעה: מעתיק את הטקסט המקורי של האג'נט */
+  const actions = document.createElement('div');
+  actions.className = 'msg-actions';
+  actions.appendChild(makeCopyButton(
+    () => String(text == null ? '' : text),
+    'העתק הודעה', 'copy-btn copy-msg-btn'));
+  el.appendChild(actions);
   c.appendChild(el); scrollMessages();
 }
 /* מעבר שיחה/אג'נט/מנוע מנקה את זיכרון המודל בשרת.

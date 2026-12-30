@@ -7,8 +7,15 @@ function csrfToken() {
   const meta = document.querySelector('meta[name="csrf-token"]');
   return meta ? meta.content : '';
 }
-async function apiGet(path) {
-  const res = await fetch(path);
+async function apiGet(path, options) {
+  /* timeoutMs אופציונלי: מוניטור חומרה לא מחכה לנצח למדידה תקועה */
+  let signal = options && options.signal;
+  if (!signal && options && options.timeoutMs) {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), options.timeoutMs);
+    signal = controller.signal;
+  }
+  const res = await fetch(path, {signal});
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const err = new Error(data.error || ('HTTP ' + res.status));
