@@ -5,7 +5,10 @@ GET  /memory   memory scan
 POST /start    {"engine": "basalt"}
 POST /stop     {"engine": "basalt"}
 POST /emergency-unload  {}  stop every engine, free VRAM/RAM
-POST /chat     {"messages": [...], "model": ..., "tools": [...]}
+POST /chat     {"messages": [...], "model": ..., "tools": [...],
+                "request_id": "...", "timeout_seconds": 600}
+POST /chat/cancel {"request_id": "..."}  stop that generation
+POST /context/reset {"reason": "..."}  clear model memory
 
 Every endpoint, GET included, requires the X-Internal-Token header
 matching the internal token file (see tokens.py). The web proxy and
@@ -19,7 +22,9 @@ import sys
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from brain import cancel_chat, reset_context
 from brain import chat as brain_chat
+from cancellation import valid_request_id
 from engines import Engines
 from memory import scan_memory
 from tokens import check_token
@@ -160,17 +165,56 @@ def make_handler(engines, config):
                         self.send_json(
                             {"error": "model must be a string"}, 400)
                         return
+                    request_id = request.get("request_id")
+                    if request_id is not None and not \
+                            valid_request_id(request_id):
+                        self.send_json(
+                            {"error": "invalid request_id"}, 400)
+                        return
+                    timeout = request.get("timeout_seconds", 300)
+                    if not isinstance(timeout, (int, float)) or \
+                            isinstance(timeout, bool):
+                        self.send_json(
+                            {"error": "timeout_seconds must be a number"},
+                            400)
+                        return
+                    # The agents deadline caps this already; the
+                    # clamp only keeps a direct caller honest.
+                    timeout = min(900, max(1, float(timeout)))
                     result = brain_chat(
                         engines, messages, request.get("model"),
-                        tools=request.get("tools"))
+                        tools=request.get("tools"),
+                        request_id=request_id, timeout=timeout)
                     # A brain failure is an upstream failure, not a
-                    # successful empty answer.
-                    self.send_json(
-                        result, 502 if result.get("error") else 200)
+                    # successful empty answer. A user stop is a
+                    # clear stopped state, not a failure.
+                    code = result.pop("http_status", None)
+                    if code is None:
+                        code = 200 if result.get("cancelled") else \
+                            (502 if result.get("error") else 200)
+                    self.send_json(result, code)
+                    return
+
+                if path == "/chat/cancel":
+                    request_id = request.get("request_id")
+                    if not valid_request_id(request_id):
+                        self.send_json(
+                            {"error": "invalid request_id"}, 400)
+                        return
+                    active, recorded = cancel_chat(request_id)
+                    self.send_json({"cancelled": recorded,
+                                    "active": active,
+                                    "request_id": request_id})
+                    return
+
+                if path == "/context/reset":
+                    self.send_json(reset_context(
+                        engines, request.get("reason", "manual")))
                     return
 
                 if path == "/emergency-unload":
                     result = engines.emergency_unload()
+                    reset_context(engines, "engine")
                     self.send_json(result, 200 if result["ok"] else 502)
                     return
 
@@ -186,11 +230,14 @@ def make_handler(engines, config):
                             {"error": "model must be a string"}, 400)
                         return
                     if path == "/start":
-                        self.send_json(
-                            engines.start(engine, request.get("model")))
+                        result = engines.start(
+                            engine, request.get("model"))
                     else:
                         # No operation lock: stop must interrupt a load.
-                        self.send_json(engines.stop(engine))
+                        result = engines.stop(engine)
+                    # Engine transition clears model memory.
+                    reset_context(engines, "engine")
+                    self.send_json(result)
                 else:
                     self.send_json({"error": "not found"}, 404)
             except (BrokenPipeError, ConnectionResetError):
