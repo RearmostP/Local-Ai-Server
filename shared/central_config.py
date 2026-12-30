@@ -101,8 +101,6 @@ def load_central(service, service_dir, explicit=None):
     logs = paths.get("logs", os.path.join(root, "logs"))
     agents_home = paths.get(
         "agents_home", os.path.join(workspace, "agents"))
-    conversations = paths.get(
-        "conversations", os.path.join(workspace, "conversations"))
 
     def url(name):
         return f"http://127.0.0.1:{ports[name]}"
@@ -110,15 +108,14 @@ def load_central(service, service_dir, explicit=None):
     agents = []
     for definition in system.get("agents", []):
         definition = copy.deepcopy(definition)
-        if definition.get("memory_dir"):
-            definition["memory_dir"] = _resolve(
-                root, definition["memory_dir"])
-        else:
-            definition["memory_dir"] = os.path.join(
-                agents_home, definition.get("id", "agent"))
-        if definition.get("personality_file"):
-            definition["personality_file"] = _resolve(
-                root, definition["personality_file"])
+        # Agent home: agents/<id>/ with personality.md, memory.md,
+        # conversations/ and workspace/ inside it.
+        home = definition.get("home_dir") or definition.get("memory_dir")
+        definition["home_dir"] = (
+            _resolve(root, home) if home else os.path.join(
+                agents_home, definition.get("id", "agent")))
+        definition.pop("memory_dir", None)
+        definition.pop("model", None)  # brain is interchangeable
         agents.append(definition)
 
     for name, engine in engines.items():
@@ -141,7 +138,6 @@ def load_central(service, service_dir, explicit=None):
         "tools_url": url("tools"),
         "agents_dir": agents_home,
         "agents": agents,
-        "conversations_dir": conversations,
         "allowed_dirs": allowed_dirs,
         "engines": engines,
         "static_dir": service_dir,
