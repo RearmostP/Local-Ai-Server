@@ -8,6 +8,8 @@ Code lives in src/, one topic per file:
   src/registry.py     tool registry: name, description, schema, execute
   src/files.py        read / write / edit / list
   src/shell.py        exec with timeout and sandbox
+  src/netproxy.py     GitHub-only allowlist proxy for the sandbox
+  src/proxy_forwarder.py  in-sandbox TCP -> Unix socket forwarder
   src/web.py          web_search / web_fetch, no API keys
   src/tokens.py       internal/root token files, fail closed
   src/server.py       HTTP interface, call log

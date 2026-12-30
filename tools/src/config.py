@@ -80,6 +80,23 @@ def validate_config(config):
         if key in config and not isinstance(config[key], bool):
             raise ValueError(f"config {key} must be true or false")
 
+    # Sandbox network allowlist: exact hostnames the proxy may
+    # CONNECT to on port 443 (see netproxy.py). A malformed
+    # entry must stop the service, not widen the door; an
+    # empty list is valid and means no network in the sandbox.
+    allowlist = config.get("exec_network_allowlist")
+    if allowlist is not None:
+        import re
+        hostname = re.compile(
+            r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?"
+            r"(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
+        if not isinstance(allowlist, list) or not all(
+                isinstance(host, str) and hostname.match(host)
+                for host in allowlist):
+            raise ValueError(
+                "config exec_network_allowlist must be a list "
+                "of hostnames")
+
     # Seed agents' per-agent profile: a typo here must stop the
     # service, not quietly turn a readonly agent standard (or
     # widen its read scope). agent.json overrides are checked
