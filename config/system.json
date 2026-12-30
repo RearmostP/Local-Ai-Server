@@ -67,6 +67,12 @@
     "exec_timeout_seconds": 60,
     "exec_timeout_max_seconds": 300,
     "exec_sandbox": true,
+    "exec_network_allowlist": [
+      "github.com",
+      "raw.githubusercontent.com",
+      "api.github.com",
+      "codeload.github.com"
+    ],
     "exec_output_limit_bytes": 262144,
     "edit_max_bytes": 5242880,
     "web_search_max_bytes": 2000000,
