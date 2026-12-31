@@ -12,6 +12,7 @@ BT="$SDK/build-tools/34.0.0"
 ANDROID_JAR="$SDK/platforms/android-34/android.jar"
 WORK="build/manual"
 DEPS="$WORK/deps"
+rm -rf "$WORK/classes" "$WORK/dex"
 mkdir -p "$DEPS" "$WORK/classes" "$WORK/dex" "$WORK/aar"
 
 # Dependencies (pinned, same versions as the Gradle files).
@@ -29,7 +30,20 @@ if [ ! -f "$WORK/aar/classes.jar" ]; then
   (cd "$WORK/aar" && unzip -oq ../../../tsnet-android/libs/tsnetandroid.aar)
 fi
 
-CP="$ANDROID_JAR:$WORK/aar/classes.jar:$DEPS/kotlin-stdlib.jar:$DEPS/coroutines-android.jar:$DEPS/coroutines-core.jar:$DEPS/annotations.jar"
+CP="$WORK/classes:$ANDROID_JAR:$WORK/aar/classes.jar:$DEPS/kotlin-stdlib.jar:$DEPS/coroutines-android.jar:$DEPS/coroutines-core.jar:$DEPS/annotations.jar"
+
+echo "== aapt2 (R.java for native XML layouts)"
+mkdir -p "$WORK/gen"
+"$BT/aapt2" compile --dir app/src/main/res -o "$WORK/res.zip"
+sed 's|<manifest |<manifest package="dev.privateai.app" |' \
+  app/src/main/AndroidManifest.xml > "$WORK/AndroidManifest.xml"
+"$BT/aapt2" link -o "$WORK/app-unsigned.apk" -I "$ANDROID_JAR" \
+  --manifest "$WORK/AndroidManifest.xml" \
+  --min-sdk-version 26 --target-sdk-version 34 \
+  --version-code 9 --version-name 2.0.3 \
+  --java "$WORK/gen" \
+  "$WORK/res.zip"
+"$JAVA_HOME/bin/javac" -cp "$ANDROID_JAR" -d "$WORK/classes" $(find "$WORK/gen" -name '*.java')
 
 echo "== kotlinc"
 java -Xmx1g -cp "$DEPS/kotlin-compiler.jar:$DEPS/kotlin-stdlib.jar:$DEPS/annotations.jar:$DEPS/coroutines-core.jar:$DEPS/trove4j.jar" \
@@ -37,8 +51,6 @@ java -Xmx1g -cp "$DEPS/kotlin-compiler.jar:$DEPS/kotlin-stdlib.jar:$DEPS/annotat
   -classpath "$CP" -jvm-target 17 -d "$WORK/classes" \
   $(find app/src/main/java tsnet-android/src/main/java -name '*.kt')
 
-echo "== aapt2"
-"$BT/aapt2" compile --dir app/src/main/res -o "$WORK/res.zip"
 # aapt2 wants a package attribute; Gradle/AGP wants it only in build.gradle.
 # Inject it into a temp copy so the source manifest stays AGP-clean.
 sed 's|<manifest |<manifest package="dev.privateai.app" |' \
@@ -46,7 +58,7 @@ sed 's|<manifest |<manifest package="dev.privateai.app" |' \
 "$BT/aapt2" link -o "$WORK/app-unsigned.apk" -I "$ANDROID_JAR" \
   --manifest "$WORK/AndroidManifest.xml" \
   --min-sdk-version 26 --target-sdk-version 34 \
-  --version-code 3 --version-name 1.0.2 \
+  --version-code 9 --version-name 2.0.3 \
   "$WORK/res.zip"
 
 echo "== d8"

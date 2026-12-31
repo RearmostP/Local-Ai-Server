@@ -9,9 +9,10 @@
   <!-- ממשק סופי מחובר למערכת. בלי תלויות חיצוניות. -->
   <link rel="stylesheet" href="css/base.css" />
   <link rel="stylesheet" href="css/sidebar.css" />
-  <link rel="stylesheet" href="css/chat.css?v=2" />
-  <link rel="stylesheet" href="css/settings.css" />
+  <link rel="stylesheet" href="css/chat.css?v=4" />
+  <link rel="stylesheet" href="css/settings.css?v=1" />
   <link rel="stylesheet" href="css/agents.css?v=3" />
+  <link rel="stylesheet" href="css/memory.css?v=1" />
 </head>
 <body>
 
@@ -98,8 +99,9 @@
           <!-- Attach File -->
           <label class="attach-btn" title="צרף קובץ או תמונה">
             <input type="file" class="hidden" onchange="handleFileAttach(event)" />
-            <svg class="icon" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
-              <path stroke-linecap="round" stroke-linejoin="round" d="m18.375 12.739-7.693 7.693a4.5 4.5 0 0 1-6.364-6.364l10.94-10.94A3 3 0 1 1 19.5 7.372L8.552 18.32m.009-.01-.01.01m5.699-9.941-7.81 7.81a1.5 1.5 0 0 0 2.112 2.13" />
+            <!-- Material Symbols Outlined "attach_file" (Google, Apache-2.0), local SVG, no CDN -->
+            <svg class="icon" fill="currentColor" viewBox="0 -960 960 960">
+              <path d="M720-330q0 104-73 177T470-80q-104 0-177-73t-73-177v-370q0-75 52.5-127.5T400-880q75 0 127.5 52.5T580-700v350q0 46-32 78t-78 32q-46 0-78-32t-32-78v-370h80v370q0 13 8.5 21.5T470-320q13 0 21.5-8.5T500-350v-350q-1-42-29.5-71T400-800q-42 0-71 29t-29 71v370q-1 71 49 120.5T470-160q70 0 119-49.5T640-330v-390h80v390Z" />
             </svg>
           </label>
 
@@ -168,13 +170,31 @@
             <button onclick="openSettingsView('agents', 'ניהול אג׳נטים')" class="menu-row tall">
               <div class="menu-row-main">
                 <span class="icon-circle">
-                  <svg class="icon" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M9.813 15.904 9 18.75l-.813-2.846a4.5 4.5 0 0 0-3.09-3.09L2.25 12l2.846-.813a4.5 4.5 0 0 0 3.09-3.09L9 5.25l.813 2.846a4.5 4.5 0 0 0 3.09 3.09L15.75 12l-2.846.813a4.5 4.5 0 0 0-3.09 3.09Z" />
-                  </svg>
+                  <img class="agent-star-icon" src="img/agent-star.png?v=1" alt="" />
                 </span>
                 <div class="">
                   <div class="row-title">ניהול אג׳נטים</div>
                   <div class="row-sub">יצירה, עריכה ובחירת אג׳נט פעיל</div>
+                </div>
+              </div>
+              <svg class="chevron" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="m8.25 4.5 7.5 7.5-7.5 7.5" /></svg>
+            </button>
+          </div>
+
+          <!-- Group 2b: Automatic memory -->
+          <div class="group">
+            <button onclick="openMemoryView()" class="menu-row tall">
+              <div class="menu-row-main">
+                <span class="icon-circle">
+                  <svg class="icon" fill="none" stroke="currentColor" stroke-width="1.8" viewBox="0 0 24 24">
+                    <ellipse cx="12" cy="5.5" rx="7.5" ry="2.8" />
+                    <path stroke-linecap="round" d="M4.5 5.5v6c0 1.55 3.36 2.8 7.5 2.8s7.5-1.25 7.5-2.8v-6" />
+                    <path stroke-linecap="round" d="M4.5 11.5v6c0 1.55 3.36 2.8 7.5 2.8s7.5-1.25 7.5-2.8v-6" />
+                  </svg>
+                </span>
+                <div class="">
+                  <div class="row-title">זיכרון</div>
+                  <div class="row-sub">זיכרון אוטומטי וזכרונות שמורים לכל אג׳נט</div>
                 </div>
               </div>
               <svg class="chevron" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="m8.25 4.5 7.5 7.5-7.5 7.5" /></svg>
@@ -404,6 +424,10 @@
                 <option value="system">כל עץ המערכת, חוץ מרגיש</option>
               </select>
             </div>
+            <div class="field">
+              <label class="row-sub">Temperature (ריק = ברירת מחדל מנוע, 0–2)</label>
+              <input id="newAgentTemperature" type="number" min="0" max="2" step="0.05" dir="ltr" class="mono" placeholder="0.15" />
+            </div>
             <label class="agent-check">
               <input id="newAgentRoot" type="checkbox" />
               <span>מותר Root בשיחה</span>
@@ -447,6 +471,10 @@
                 <option value="system">כל עץ המערכת, חוץ מרגיש</option>
               </select>
             </div>
+            <div class="field">
+              <label class="row-sub">Temperature (ריק = ברירת מחדל מנוע, 0–2)</label>
+              <input id="editAgentTemperature" type="number" min="0" max="2" step="0.05" dir="ltr" class="mono" placeholder="0.15" />
+            </div>
             <label class="agent-check">
               <input id="editAgentRoot" type="checkbox" />
               <span>מותר Root בשיחה</span>
@@ -458,6 +486,62 @@
             <div class="row-sub">מוחק את כל תיקיית האג׳נט: שיחות, workspace וזיכרון</div>
             <div id="deleteAgentNote" class="row-sub"></div>
             <button id="deleteAgentBtn" onclick="openDeleteAgentConfirm()" class="emergency-btn agent-delete-btn">מחק אג׳נט</button>
+          </div>
+        </div>
+
+        <!-- SUB-VIEW: MEMORY (automatic vector memory per agent) -->
+        <div id="view-memory" class="settings-view tight hidden">
+          <div id="memoryUnavailable" class="memory-note hidden">
+            Qdrant לא זמין כרגע, אז הזיכרון האוטומטי לא עובד.
+            המתגים עדיין נשמרים ויחזרו לפעול כשהוא יחזור.
+          </div>
+
+          <div class="card compact">
+            <div class="field">
+              <label class="row-sub">אג׳נט</label>
+              <select id="memoryAgentSelect"
+                onchange="selectMemoryAgent(this.value)"></select>
+            </div>
+            <div class="memory-toggle-row">
+              <div>
+                <div class="row-title plain">זיכרון אוטומטי — כללי</div>
+                <div class="row-sub">שמירה אוטומטית של זכרונות מכל האג׳נטים</div>
+              </div>
+              <button id="memoryGlobalToggle" type="button" role="switch"
+                aria-checked="false" aria-label="זיכרון אוטומטי כללי"
+                class="memory-switch" onclick="toggleMemoryAuto('global')">
+                <span class="memory-switch-knob"></span>
+              </button>
+            </div>
+            <div class="memory-toggle-row">
+              <div>
+                <div class="row-title plain">זיכרון אוטומטי — האג׳נט הנבחר</div>
+                <div id="memoryAgentToggleSub" class="row-sub">שמירה אוטומטית עבור האג׳נט הנבחר</div>
+              </div>
+              <button id="memoryAgentToggle" type="button" role="switch"
+                aria-checked="false" aria-label="זיכרון אוטומטי לאג׳נט הנבחר"
+                class="memory-switch" onclick="toggleMemoryAuto('agent')">
+                <span class="memory-switch-knob"></span>
+              </button>
+            </div>
+            <div id="memoryAutoHint" class="row-sub memory-auto-hint hidden"></div>
+          </div>
+
+          <div class="group">
+            <div class="models-head memory-list-head">
+              <span>זכרונות שמורים</span>
+              <span id="memoryCount"></span>
+            </div>
+            <div id="memoryList"></div>
+          </div>
+
+          <div class="card compact">
+            <div class="field">
+              <label class="row-sub">הוספת זיכרון ידני</label>
+              <textarea id="memoryAddInput" rows="3"
+                placeholder="משהו שהאג׳נט צריך לזכור…"></textarea>
+            </div>
+            <button id="memoryAddBtn" onclick="addAgentMemory()" class="primary-btn">הוסף זיכרון</button>
           </div>
         </div>
 
@@ -508,19 +592,29 @@
     <button class="delete-cancel" onclick="closeDeleteAgentConfirm()">ביטול</button>
   </div>
 
+  <!-- Delete memory confirm -->
+  <div id="memoryDeleteBackdrop" class="delete-backdrop hidden" onclick="closeDeleteMemory()"></div>
+  <div id="memoryDeleteSheet" class="delete-sheet hidden">
+    <div class="delete-title">למחוק את הזיכרון?</div>
+    <div id="memoryDeleteText" class="delete-sub"></div>
+    <button class="delete-confirm" onclick="confirmDeleteMemory()">מחק זיכרון</button>
+    <button class="delete-cancel" onclick="closeDeleteMemory()">ביטול</button>
+  </div>
+
   <!-- Toast Notification -->
   <div id="toast" class="toast"></div>
   <script src="js/state.js"></script>
-  <script src="js/api.js"></script>
+  <script src="js/api.js?v=2"></script>
   <script src="js/util.js"></script>
   <script src="js/vendor/highlight.min.js"></script>
   <script src="js/markdown.js"></script>
   <script src="js/toast.js"></script>
   <script src="js/sidebar.js"></script>
-  <script src="js/chat.js"></script>
+  <script src="js/chat.js?v=3"></script>
   <script src="js/settings.js"></script>
-  <script src="js/agents.js?v=2"></script>
-  <script src="js/engines.js"></script>
-  <script src="js/main.js"></script>
+  <script src="js/agents.js?v=3"></script>
+  <script src="js/engines.js?v=1"></script>
+  <script src="js/memory.js?v=1"></script>
+  <script src="js/main.js?v=1"></script>
 </body>
 </html>

@@ -1,7 +1,7 @@
 """Agent hierarchy on disk, one closed tree per agent.
 
   agents/<id>/
-    agent.json        id, name, root_capable, tool_profile,
+    agent.json        id, name, root_capable, tool_profile, temperature,
                       read_scope (permissions; a key here wins
                       over the config/system.json seed, a missing
                       key falls back to it -- see registry.py)
@@ -9,7 +9,7 @@
     memory.md         long-term memory, approved by David only
     conversations/<session>/
       chat.jsonl      this conversation only
-      meta.json       custom title, when renamed
+      meta.json       custom title and/or no_memory marker
       attachments/    files David attached in this conversation
       files/          files the agent wrote in this conversation
     workspace/        this agent's own work area, across its chats
@@ -29,6 +29,21 @@ own folder.
 """
 import json
 import os
+import re
+import tempfile
+
+# David's rule (2026-12-31): when Noa talks to / tests the brain,
+# those test conversations must never enter automatic memory.
+# A session is excluded when its id starts test-/internal- (or
+# test_/internal_/bare test/internal), when a chat request sets
+# no_memory: true, or when meta.json already carries the marker
+# (sticky: later turns in the same session stay excluded even
+# without the flag).
+_NO_MEMORY_PREFIX = re.compile(r"^(test|internal)([-_]|$)", re.I)
+
+
+def session_id_no_memory(session_id):
+    return bool(_NO_MEMORY_PREFIX.match(str(session_id or "")))
 
 
 def safe_id(value, kind="session"):
@@ -99,6 +114,7 @@ def ensure_agent(home, definition=None):
             "tool_profile": definition.get("tool_profile",
                                            "standard"),
             "read_scope": definition.get("read_scope", "sandbox"),
+            "temperature": definition.get("temperature"),
         }
         with open(meta_path, "w", encoding="utf-8") as f:
             json.dump(meta, f, ensure_ascii=False, indent=2)
@@ -122,6 +138,66 @@ def ensure_conversation(home, session_id):
 # Old name kept: ensuring an agent used to be ensure_workspace.
 def ensure_workspace(home, definition=None):
     return ensure_agent(home, definition)
+
+
+def read_conversation_meta(home, session_id):
+    """meta.json as a dict; {} when absent/corrupt."""
+    path = os.path.join(conversation_dir(home, session_id),
+                        "meta.json")
+    try:
+        with open(path, encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def write_conversation_meta(home, session_id, meta):
+    """Atomic meta.json write; empty meta removes the file."""
+    folder = conversation_dir(home, session_id)
+    path = os.path.join(folder, "meta.json")
+    if not meta:
+        try:
+            os.remove(path)
+        except FileNotFoundError:
+            pass
+        return
+    os.makedirs(folder, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=folder, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(meta, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def session_no_memory(home, session_id, requested=False):
+    """True when this session is excluded from automatic memory.
+
+    requested (no_memory: true on the chat request) or a
+    test-/internal- id marks the session permanently in
+    meta.json, preserving any custom title.
+    """
+    if session_id_no_memory(session_id):
+        excluded = True
+    elif requested:
+        excluded = True
+    else:
+        return read_conversation_meta(
+            home, session_id).get("no_memory") is True
+    try:
+        meta = read_conversation_meta(home, session_id)
+        if meta.get("no_memory") is not True:
+            meta["no_memory"] = True
+            write_conversation_meta(home, session_id, meta)
+    except OSError:
+        pass  # prefix/flag still excludes this turn
+    return excluded
 
 
 def load_session(home, session_id):

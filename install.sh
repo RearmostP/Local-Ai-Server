@@ -71,6 +71,7 @@ YES=0
 START_NOW=0
 NO_START=0
 NO_ENGINES=0
+WITH_RUST=0
 SKIP_TAILSCALE_KEY=0
 TAILSCALE_KEY_STATE="skipped"
 BASALT_VERSION="${BASALT_VERSION:-v0.11.0}"
@@ -100,6 +101,8 @@ Options:
   --start-now         Without systemd: start services in background
   --no-start          Install and enable, but do not start
   --no-engines        Skip downloading Basalt/Ollama binaries
+  --with-rust         Install Rust system-wide via apt
+                      (cargo + rustc; root runs only)
   --skip-tailscale-key
                       Do not prompt for a Tailscale auth key
                       (interactive prompt: Enter also skips;
@@ -122,6 +125,7 @@ while [ $# -gt 0 ]; do
     --start-now) START_NOW=1; shift ;;
     --no-start) NO_START=1; shift ;;
     --no-engines) NO_ENGINES=1; shift ;;
+    --with-rust) WITH_RUST=1; shift ;;
     --skip-tailscale-key) SKIP_TAILSCALE_KEY=1; shift ;;
     --basalt-dir) BASALT_DIR="$2"; BASALT_DIR_SET=1; shift 2 ;;
     --ollama-dir) OLLAMA_DIR="$2"; OLLAMA_DIR_SET=1; shift 2 ;;
@@ -223,6 +227,32 @@ if sys.version_info < (3, 10):
     raise SystemExit(f"python 3.10+ required, got {sys.version.split()[0]}")
 print(f"python3 {sys.version.split()[0]} ok")
 PY
+}
+
+install_rust() {
+  # Optional system toolchain for code agents (RoleForge etc.).
+  # apt packages, so cargo/rustc land in /usr/bin for every user,
+  # including the dedicated service user inside the sandbox
+  # (system dirs are bound read-only there).
+  [ "$WITH_RUST" -eq 1 ] || return 0
+  if command -v cargo >/dev/null && command -v rustc >/dev/null; then
+    say "rust already installed: $(cargo --version)"
+    return 0
+  fi
+  if [ "$DRY_RUN" -eq 1 ]; then
+    say "DRY-RUN: apt-get install -y cargo rustc"
+    return 0
+  fi
+  if [ "$(id -u)" -ne 0 ]; then
+    echo "--with-rust needs root (apt); re-run with sudo" >&2
+    exit 1
+  fi
+  command -v apt-get >/dev/null || {
+    echo "apt-get not found; install cargo/rustc manually" >&2; exit 1; }
+  say "installing Rust system-wide via apt (cargo, rustc)"
+  DEBIAN_FRONTEND=noninteractive apt-get install -y cargo rustc
+  cargo --version
+  rustc --version
 }
 
 check_ports() {
@@ -355,7 +385,7 @@ create_directories() {
   # Each seed is a separate personality with its own folder:
   # personality.md copied from agents/templates/<id>.md when the
   # template exists, memory.md and agent.json (id, name,
-  # root_capable, tool_profile, read_scope) created only if
+  # root_capable, tool_profile, read_scope, temperature) created only if
   # missing. An install never overwrites personality or memory,
   # and never rewrites an existing agent.json: a key already
   # there wins over the seed (see agents/src/registry.py), a
@@ -417,6 +447,7 @@ for definition in seeds:
     root_capable = definition.get("root_capable", False)
     tool_profile = definition.get("tool_profile", "standard")
     read_scope = definition.get("read_scope", "sandbox")
+    temperature = definition.get("temperature")
     if not isinstance(root_capable, bool):
         sys.exit(f"seed agent {agent_id}: root_capable must be "
                  "true or false")
@@ -426,6 +457,12 @@ for definition in seeds:
     if read_scope not in ("sandbox", "system"):
         sys.exit(f"seed agent {agent_id}: unknown read_scope "
                  f"{read_scope!r}")
+    if temperature is not None and (
+            not isinstance(temperature, (int, float))
+            or isinstance(temperature, bool)
+            or not 0 <= temperature <= 2):
+        sys.exit(f"seed agent {agent_id}: temperature must be "
+                 "a number between 0 and 2")
     if read_scope == "system" and tool_profile != "readonly":
         sys.exit(f"seed agent {agent_id}: read_scope system "
                  "requires tool_profile readonly")
@@ -460,7 +497,8 @@ for definition in seeds:
             json.dump({"id": agent_id, "name": name,
                        "root_capable": root_capable,
                        "tool_profile": tool_profile,
-                       "read_scope": read_scope},
+                       "read_scope": read_scope,
+                       "temperature": temperature},
                       f, ensure_ascii=False, indent=2)
             f.write(chr(10))
 PYEOF
@@ -620,8 +658,9 @@ write_configs() {
   fi
   # Engine commands point at downloaded binaries. Basalt model file
   # is manual: start_cmd expects the first .basalt in models/basalt.
+  # --lazy: turning the engine on loads no model; Load is explicit.
   if [ "$NO_ENGINES" -eq 0 ]; then
-    [ -n "$BASALT_START_CMD" ] || BASALT_START_CMD="cd $PREFIX/engines/basalt && LD_LIBRARY_PATH=$PREFIX/engines/basalt/.venv/lib/python3.14/site-packages/nvidia/cu13/lib bin/basalt serve --model $BASALT_DIR/model.basalt --host 127.0.0.1 --port 18106 --ple-io direct --ram-reserve-mib 4096 --max-context 524288 --max-running 1 --vision"
+    [ -n "$BASALT_START_CMD" ] || BASALT_START_CMD="cd $PREFIX/engines/basalt && LD_LIBRARY_PATH=$PREFIX/engines/basalt/.venv/lib/python3.14/site-packages/nvidia/cu13/lib bin/basalt serve --model $BASALT_DIR/model.basalt --lazy --host 127.0.0.1 --port 18106 --ple-io direct --ram-reserve-mib 4096 --max-context 524288 --max-running 1 --vision"
     [ -n "$BASALT_STOP_CMD" ] || BASALT_STOP_CMD="pkill -f 'bin/basalt serve' || true"
     [ -n "$OLLAMA_START_CMD" ] || OLLAMA_START_CMD="OLLAMA_HOST=127.0.0.1:11434 OLLAMA_MODELS=$OLLAMA_DIR $PREFIX/engines/ollama/bin/ollama serve"
     [ -n "$OLLAMA_STOP_CMD" ] || OLLAMA_STOP_CMD="pkill -f 'ollama serve' || true"
@@ -771,8 +810,37 @@ install_venv() {
     say "creating venv and installing roleforge-core"
     python3 -m venv "$PREFIX/venv"
   fi
-  "$PREFIX/venv/bin/pip" install -q --upgrade roleforge-core
+  # fastembed: CPU ONNX embeddings for automatic vector memory
+  # (paraphrase-multilingual-MiniLM-L12-v2, model cached under data/memory).
+  "$PREFIX/venv/bin/pip" install -q --upgrade roleforge-core fastembed
   "$PREFIX/venv/bin/python" -c "import roleforge; print('roleforge ok')"
+  "$PREFIX/venv/bin/python" -c "import fastembed; print('fastembed ok')"
+}
+
+install_qdrant() {
+  # Automatic vector memory store: Qdrant in Docker beside the
+  # system, localhost only, data under data/memory/qdrant.
+  # No Docker -> memory stays soft-off (chat works, memory.md
+  # only); say so instead of failing the install.
+  if [ "$DRY_RUN" -eq 1 ]; then say "DRY-RUN: qdrant docker compose"; return; fi
+  run mkdir -p "$PREFIX/data/memory/qdrant"
+  cat > "$PREFIX/data/memory/docker-compose.yml" <<COMPOSE
+services:
+  qdrant:
+    image: qdrant/qdrant:latest
+    container_name: private-ai-qdrant
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6333:6333"
+    volumes:
+      - ./qdrant:/qdrant/storage
+COMPOSE
+  if command -v docker >/dev/null 2>&1; then
+    (cd "$PREFIX/data/memory" && docker compose up -d) || \
+      say "qdrant did not start; vector memory stays off until docker works"
+  else
+    say "docker not found; vector memory off until Qdrant runs on 127.0.0.1:6333"
+  fi
 }
 
 write_units() {
@@ -800,7 +868,8 @@ write_units() {
         echo "Type=simple"
         [ "$SYSTEMD_MODE" = system ] && echo "User=$RUN_USER"
         echo "WorkingDirectory=$PREFIX/services/$svc"
-        if [ "$svc" = tailnet ]; then
+        if [ "$svc" = tailnet ] || [ "$svc" = agents ]; then
+          # agents runs from the venv too: fastembed lives there.
           echo "ExecStart=$PREFIX/venv/bin/python $PREFIX/services/$svc/manager.py $PREFIX/config"
           echo "RestartPreventExitStatus=78"
         else
@@ -932,6 +1001,7 @@ main() {
   check_python
   if [ "$UNINSTALL" -eq 1 ]; then uninstall; exit 0; fi
   check_ports
+  install_rust
   create_user
   run mkdir -p "$PREFIX"
   copy_services
@@ -941,6 +1011,7 @@ main() {
   download_engines
   write_configs
   install_venv
+  install_qdrant
   fix_ownership
   write_units
   if [ "$SYSTEMD_MODE" = none ] && [ "$START_NOW" -eq 1 ] && [ "$NO_START" -eq 0 ]; then

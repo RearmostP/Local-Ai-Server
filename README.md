@@ -1,4 +1,4 @@
-# Local AI Server
+# Private AI Server
 
 מערכת AI ביתית פרטית, לא להפצה. נבנית מחדש כפרויקט, נבדקת על השרת הנוכחי, ותעבור ל-NVMe החדש.
 
@@ -6,7 +6,7 @@
 
 - `control/` — מנהל ראשי, מעביר חבילות בלבד בין תהליכים, עם זהות לכל תהליך ולכל בקשה.
 - `model-manager/` — מנהל מודלים אחד: מנועי הרצה (Basalt, Ollama; ComfyUI נמחק, ייבנה על דיסק חדש, ראה IMAGE-MODELS.md) ומודלים, הדלקה, כיבוי, פינוי VRAM.
-- `agents/` — ניהול אג'נטים: יצירה, אישיות, כלים, זיכרון, שיחות. מדברים עם מודל שפה רק דרך אג'נט.
+- `agents/` — ניהול אג'נטים: יצירה, אישיות, כלים, זיכרון, שיחות. מדברים עם מודל שפה רק דרך אג'נט. זיכרון וקטורי אוטומטי פר־אג'נט: Qdrant ב־Docker על localhost בלבד (`data/memory/`), embedding ‏paraphrase-multilingual-MiniLM-L12-v2 על CPU, חילוץ עובדות ברקע אחרי כל תור ואחזור לפני תור; עריכה, מחיקה ומתגים בהגדרות ← זיכרון.
 - `tools/` — ארגז כלים: חיפוש אינטרנט, פתיחת אתרים, חילוץ קבצים. נגיש לכל מודל דרך האג'נט.
 - `shared/` — קוד משותף אחד: `central_config.py` שכל שירות טוען דרך shim דק ב-`src/central_config.py`. אין עותקים.
 - `web/` — ממשק אתר. מוניטור מצב החומרה הוא פונקציה פרטית של הממשק, בלי תהליך משלו.
@@ -63,6 +63,12 @@ sudo ./install.sh
 בלי לדרוס סודות, אג'נטים, זיכרון או נתונים.
 `./install.sh --dry-run` מראה מה יקרה בלי לשנות כלום,
 `--uninstall` מסיר יחידות ושומר נתונים.
+`sudo ./install.sh --with-rust` מתקין גם Rust מערכתית דרך apt
+(`cargo` + `rustc` לכל המשתמשים, לסוכן הקוד); בלי הדגל לא.
+בארגז החול הרשת פתוחה רק למאגרי חבילות: גיטהב, PyPI,
+crates.io, Maven Central, Google Maven, Gradle ו־JetBrains
+(`exec_network_allowlist`), אז `git clone`, `pip install`,
+`cargo test` ובניית Kotlin/Java עם Gradle עובדים בלי Root.
 
 במהלך ההתקנה יש שלב שמבקש מפתח Tailscale auth key, בקלט מוסתר
 (לא מוצג על המסך ולא נדפס ללוג). Enter מדלג, `--skip-tailscale-key`

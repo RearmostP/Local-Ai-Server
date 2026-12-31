@@ -67,6 +67,7 @@
 
 .attach-chip{display:flex;align-items:center;gap:8px;margin:0 0 8px;padding:8px 14px;border-radius:9999px;background:var(--surface);border:1px solid var(--border-subtle);font-size:13px;width:fit-content}
 .thought-line{color:var(--text-secondary);font-size:12px}
+.thinking-tool{color:var(--text-secondary);font-size:12px;margin-inline-start:8px}
 /* Markdown בתוך בלוק הודעת האג'נט בלבד */
 .msg-text.md{min-width:0;max-width:100%;overflow-wrap:break-word}
 .msg-text.md p{margin:0 0 10px}.msg-text.md p:last-child{margin-bottom:0}
@@ -143,13 +144,6 @@
   background:rgba(22,22,24,.85);border:1px solid rgba(255,255,255,.1);
 }
 
-/* עצירת תשובה: כפתור בשורת החשיבה, וכפתור השליחה הופך לעצירה */
-.stop-btn{
-  margin-inline-start:10px;padding:5px 14px;border-radius:9999px;
-  border:1px solid rgba(255,255,255,.18);color:var(--text-primary);
-  font-size:13px;font-weight:500;transition:background .15s,opacity .15s;
-}
-.stop-btn:hover{background:rgba(255,255,255,.08)}
-.stop-btn:disabled{opacity:.5}
+/* עצירת תשובה: רק כפתור השליחה בתחתית הופך לעצירה */
 .send-btn.stop-mode{background:var(--text-primary)}
 .send-btn:disabled{opacity:.5}

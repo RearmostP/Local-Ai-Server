@@ -178,6 +178,14 @@ def engine_start(config, request):
                       "model": request.get("model")}, timeout=timeout)
 
 
+def engine_unload(config, request):
+    # Model unload only; the engine process stays on. Basalt
+    # /v1/unload and Ollama keep_alive 0 answer in seconds, but
+    # verification in the manager can wait up to 30s.
+    return call_json(config, config["model_manager_url"].rstrip("/") + "/unload",
+                     {"engine": request.get("engine", "")}, timeout=180)
+
+
 def engine_stop(config, request):
     return call_json(config, config["model_manager_url"].rstrip("/") + "/stop",
                      {"engine": request.get("engine", "")}, timeout=180)
@@ -218,6 +226,7 @@ def agent_create(config, request):
         "root_capable": bool(request.get("root_capable", False)),
         "tool_profile": request.get("tool_profile", "standard"),
         "read_scope": request.get("read_scope", "sandbox"),
+        "temperature": request.get("temperature"),
         "template": request.get("template"),
     }
     return call_json(
@@ -245,6 +254,7 @@ def agent_update(config, request):
         "root_capable": bool(request.get("root_capable", False)),
         "tool_profile": request.get("tool_profile", "standard"),
         "read_scope": request.get("read_scope", "sandbox"),
+        "temperature": request.get("temperature"),
     }
     return call_json(
         config, config["agents_url"].rstrip("/") + "/agents/update",
@@ -277,6 +287,54 @@ def memory_approve(config, request):
         payload)
 
 
+def agent_memory_list(config, agent):
+    # Automatic vector memory of one agent. Not /api/memory:
+    # that name is the hardware scan from the model manager.
+    return call_json(
+        config, config["agents_url"].rstrip("/") +
+        "/memory/list?agent=" + quote(str(agent), safe=""))
+
+
+def agent_memory_delete(config, request):
+    payload = {"agent": request.get("agent", ""),
+               "id": request.get("id", "")}
+    return call_json(
+        config, config["agents_url"].rstrip("/") + "/memory/delete",
+        payload)
+
+
+def agent_memory_update(config, request):
+    # Editing re-embeds the text upstream, so allow more than
+    # the default 30s before calling it a timeout.
+    payload = {"agent": request.get("agent", ""),
+               "id": request.get("id", ""),
+               "text": request.get("text", "")}
+    return call_json(
+        config, config["agents_url"].rstrip("/") + "/memory/update",
+        payload, timeout=60)
+
+
+def agent_memory_add(config, request):
+    # Manual memory; embedding upstream, same margin as update.
+    payload = {"agent": request.get("agent", ""),
+               "text": request.get("text", "")}
+    return call_json(
+        config, config["agents_url"].rstrip("/") + "/memory/add",
+        payload, timeout=60)
+
+
+def agent_memory_toggle(config, request):
+    # No agent field at all = the global switch; with agent =
+    # that agent's own switch. The distinction is the API, so
+    # an absent/empty agent must not be forwarded as "".
+    payload = {"auto": request.get("auto")}
+    if request.get("agent"):
+        payload["agent"] = request["agent"]
+    return call_json(
+        config, config["agents_url"].rstrip("/") + "/memory/toggle",
+        payload)
+
+
 def context_reset(config, request):
     payload = {"agent": request.get("agent", ""),
                "session": request.get("session", ""),
@@ -284,3 +342,100 @@ def context_reset(config, request):
     return call_json(
         config, config["agents_url"].rstrip("/") + "/context/reset",
         payload, timeout=20)
+
+
+def agent_chat_stream(config, request, csrf_valid=False, emit=None):
+    """Streaming chat: forward agents SSE lines as they arrive.
+
+    emit(bytes) writes one chunk to the browser. A heartbeat
+    comment goes out every 15 idle seconds (tool running, brain
+    thinking) so Tailscale Serve and the Android tsnet bridge
+    never see a dead connection. Same one-in-flight guard and
+    root-token rule as agent_chat. Errors before the stream
+    opens still arrive as an SSE error event: once the browser
+    asked for a stream, the answer is a stream.
+    """
+    import http.client
+    import queue
+    from urllib.parse import urlsplit
+
+    root = bool(request.get("root", False)) and csrf_valid
+    payload = {
+        "agent": request.get("agent", ""),
+        "session": request.get("session", "default"),
+        "text": request.get("text", ""),
+        "root": root,
+        "attachment": request.get("attachment"),
+        "request_id": request.get("request_id"),
+        "stream": True,
+    }
+    key = (str(payload["agent"]), str(payload["session"]))
+    with _chat_inflight_lock:
+        if key in _chat_inflight:
+            emit(_sse_event({"type": "done", "result": {
+                "error": "הודעה קודמת בשיחה זו עדיין מעובדת"}}))
+            return
+        _chat_inflight.add(key)
+    lines = queue.Queue()
+
+    def reader():
+        headers = {"Content-Type": "application/json",
+                   "Accept": "text/event-stream"}
+        internal = config.get("_internal_token") or ""
+        if internal:
+            headers["X-Internal-Token"] = internal
+        if root:
+            root_token = config.get("_root_token") or ""
+            if root_token:
+                headers["X-Root-Token"] = root_token
+        parts = urlsplit(config["agents_url"].rstrip("/") + "/chat")
+        connection = http.client.HTTPConnection(
+            parts.hostname, parts.port, timeout=960)
+        try:
+            connection.request(
+                "POST", parts.path or "/",
+                body=json.dumps(payload, ensure_ascii=False).encode(),
+                headers=headers)
+            response = connection.getresponse()
+            if response.status != 200:
+                response.read(65536)
+                lines.put(_sse_event({"type": "done", "result": {
+                    "error": "upstream unavailable"}}))
+                return
+            while True:
+                line = response.readline()
+                if not line:
+                    break
+                lines.put(line)
+        except Exception as error:
+            print(f"web chat stream error: {type(error).__name__}: "
+                  f"{error}", flush=True)
+            lines.put(_sse_event({"type": "done", "result": {
+                "error": "upstream unavailable"}}))
+        finally:
+            lines.put(None)
+            try:
+                connection.close()
+            except Exception:
+                pass
+
+    thread = threading.Thread(target=reader, daemon=True)
+    thread.start()
+    try:
+        while True:
+            try:
+                line = lines.get(timeout=15)
+            except queue.Empty:
+                emit(b": heartbeat\n\n")
+                continue
+            if line is None:
+                break
+            emit(line)
+    finally:
+        with _chat_inflight_lock:
+            _chat_inflight.discard(key)
+
+
+def _sse_event(event):
+    return ("data: " + json.dumps(event, ensure_ascii=False)
+            + "\n\n").encode()

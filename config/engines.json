@@ -13,9 +13,10 @@
         "--max-context",
         "524288",
         "--max-running",
-        "1"
+        "1",
+        "--lazy"
       ],
-      "note": "Placeholder: set start_cmd/stop_cmd for this disk. Safe Basalt flags: --ple-io direct --ram-reserve-mib 4096 --max-context 524288 --vision"
+      "note": "Placeholder: set start_cmd/stop_cmd for this disk. Safe Basalt flags: --ple-io direct --ram-reserve-mib 4096 --max-context 524288 --vision --lazy (--lazy: engine on loads no model, explicit Load only)"
     },
     "ollama": {
       "url": "http://127.0.0.1:11434",

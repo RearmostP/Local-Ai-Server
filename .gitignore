@@ -6,3 +6,7 @@ logs/
 workspace/
 data/
 models/
+*.apk
+*.keystore
+*.jks
+android/build/

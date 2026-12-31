@@ -1,0 +1,86 @@
+/* זיכרון אוטומטי: חלון הגדרות נפרד, אותו סגנון מינימלי כהה.
+   מתגים, רשימת זכרונות, עריכה במקום והוספה ידנית. */
+
+/* Qdrant לא זמין: הערה שקטה, לא שגיאה אדומה */
+.memory-note{
+  padding:14px 16px;border-radius:18px;font-size:13px;line-height:1.55;
+  background:rgba(245,158,11,.1);color:#fbbf24;
+  border:1px solid rgba(245,158,11,.25);
+}
+
+/* שורת מתג: טקסט מימין, מתג משמאל */
+.memory-toggle-row{
+  display:flex;align-items:center;justify-content:space-between;gap:12px;
+}
+.memory-toggle-row+.memory-toggle-row{
+  border-top:1px solid rgba(255,255,255,.06);padding-top:12px;
+}
+.memory-auto-hint{line-height:1.55}
+
+/* מתג: כיוון קבוע ltr כדי שהידית תזוז צפוי גם ב-RTL */
+.memory-switch{
+  direction:ltr;flex-shrink:0;width:52px;height:32px;border-radius:9999px;
+  padding:3px;background:rgba(255,255,255,.12);
+  border:1px solid rgba(255,255,255,.1);
+  transition:background .15s,opacity .15s;
+}
+.memory-switch-knob{
+  display:block;width:24px;height:24px;border-radius:9999px;
+  background:var(--text-secondary);transition:transform .15s,background .15s;
+}
+.memory-switch.on{background:var(--text-primary)}
+.memory-switch.on .memory-switch-knob{
+  transform:translateX(20px);background:var(--oled);
+}
+.memory-switch:disabled{opacity:.4;cursor:default}
+
+/* רשימת זכרונות */
+.memory-list-head{display:flex;align-items:center;justify-content:space-between}
+.memory-item{padding:14px 20px}
+.memory-item+.memory-item{border-top:1px solid rgba(255,255,255,.06)}
+.memory-text{
+  font-size:14px;line-height:1.55;white-space:pre-wrap;overflow-wrap:anywhere;
+  user-select:text;-webkit-user-select:text;
+}
+.memory-meta{margin-top:6px;font-size:12px;color:var(--text-secondary)}
+.memory-meta:empty{display:none}
+.memory-empty{
+  padding:20px;font-size:13px;line-height:1.6;text-align:center;
+  color:var(--text-secondary);
+}
+.memory-empty .memory-action-btn{margin-top:10px}
+
+/* פעולות על זיכרון: עריכה/מחיקה/שמירה/ביטול */
+.memory-actions{display:flex;gap:8px;margin-top:10px}
+.memory-action-btn{
+  padding:0 14px;height:32px;border-radius:9999px;
+  border:1px solid rgba(255,255,255,.15);
+  font-size:12px;font-weight:500;color:var(--text-primary);
+  transition:background .15s,opacity .15s;
+}
+.memory-action-btn:hover{background:rgba(255,255,255,.08)}
+.memory-action-btn.primary{
+  background:var(--text-primary);color:var(--oled);border-color:transparent;
+}
+.memory-action-btn.primary:hover{opacity:.9}
+.memory-action-btn.danger{
+  background:rgba(248,113,113,.12);color:var(--red);
+  border-color:rgba(248,113,113,.3);
+}
+.memory-action-btn.danger:hover{background:rgba(248,113,113,.22)}
+.memory-action-btn:disabled{opacity:.35;cursor:default}
+.memory-action-btn:disabled:hover{background:transparent}
+.memory-action-btn.primary:disabled:hover{background:var(--text-primary)}
+
+/* עריכה במקום, בתוך שורת הזיכרון */
+.memory-edit-input{
+  width:100%;padding:12px 16px;border-radius:12px;resize:vertical;
+  background:var(--oled);border:1px solid rgba(255,255,255,.1);
+  font-size:14px;line-height:1.55;color:var(--text-primary);
+  outline:none;font-family:inherit;transition:border-color .15s;
+}
+.memory-edit-input:focus{border-color:rgba(255,255,255,.3)}
+
+/* הוספה ידנית מושבתת כש-Qdrant לא זמין */
+#memoryAddInput:disabled{opacity:.4}
+.primary-btn:disabled{cursor:default}

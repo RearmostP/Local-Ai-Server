@@ -1,4 +1,4 @@
-"""Stopping engines and emergency unload.
+"""Stopping engines, unloading models and emergency unload.
 
 The stop half of Engines (see engines.py for state and the
 concurrency contract). Stops of one engine are serialized per
@@ -6,11 +6,16 @@ engine: a second stop (public stop, guard, exposed-engine
 enforcement, emergency) waits for the first instead of running
 stop_cmd twice in parallel, and a start waits for its engine's
 stop before loading. Long waits release the operation lock.
+
+Unload is not stop: it drops the resident model from VRAM and
+leaves the engine process up in state "on", ready for an
+explicit Load. Stop turns the engine itself off.
 """
 import subprocess
 import threading
 import time
 
+import probes
 from errors import log_private
 from guards import protect_agent_memory
 from memory import memory_snapshot
@@ -29,6 +34,74 @@ class StopMixin:
             self._last_cancel_generation = self.generation
         self._invalidate_refresh()
         return self._stop_engine(name)
+
+    def unload_model(self, name):
+        """Unload the resident model; the engine stays on.
+
+        Basalt: POST /v1/unload on the wrapper. Ollama:
+        /api/generate with keep_alive 0 per resident model.
+        Cancels any loading operation first, checkpoints agent
+        memory, and verifies nothing is resident afterwards
+        while the process still answers. An engine that is off
+        or already model-less is reported truthfully, unchanged.
+        """
+        with self.state_lock:
+            self.generation += 1
+            self.active_operation = None
+            self._last_cancel_generation = self.generation
+        self._invalidate_refresh()
+        up, resident, _models, loaded = self.probe(name)
+        if not up:
+            return {"engine": name, "state": "off",
+                    "error": f"{name} is off, no model to unload"}
+        if not resident:
+            return {"engine": name, "state": "on",
+                    "model": None, "loaded_models": []}
+        with self._lock_released():
+            protect_agent_memory(self.config)
+        url = self.definitions[name]["url"].rstrip("/")
+        try:
+            if name == "basalt":
+                probes.post_json(url + "/v1/unload", {},
+                                 timeout=120)
+            elif name == "ollama":
+                for model in loaded:
+                    probes.post_json(
+                        url + "/api/generate",
+                        {"model": model, "keep_alive": 0},
+                        timeout=120)
+            else:
+                return {"engine": name,
+                        "state": self.state[name]["state"],
+                        "error": f"unload not supported for {name}"}
+        except Exception as error:
+            log_private(f"{name} unload failed", error)
+            self.refresh(force=True)
+            return {"engine": name,
+                    "state": self.state[name]["state"],
+                    "error": f"{name} unload failed"}
+        # Verify, do not trust the call: resident must be gone
+        # and the engine must still answer (state "on").
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            self._invalidate_is_up(name)
+            up, resident, _m, _l = self.probe(name)
+            if up and not resident:
+                break
+            time.sleep(1)
+        self.refresh(force=True)
+        entry = self.state[name]
+        result = {"engine": name, "state": entry["state"],
+                  "model": entry["model"],
+                  "loaded_models": list(
+                      entry.get("loaded_models") or [])}
+        if entry["state"] == "loaded":
+            result["error"] = f"{name} model still resident " \
+                              "after unload"
+        elif entry["state"] != "on":
+            result["error"] = f"{name} did not stay on after " \
+                              "unload"
+        return result
 
     def _claim_stop(self, name, generation):
         """Serialize stops of one engine.

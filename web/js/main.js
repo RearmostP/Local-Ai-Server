@@ -31,11 +31,13 @@ applySidebarState();
     welcome.textContent = 'שלום! אני ' + AppState.agentName +
       '. מצב המוח לא ידוע כרגע, אפשר לבדוק בהגדרות, מנוע ומודלים.';
   } else {
-    const basalt = AppState.engines.basalt &&
-      AppState.engines.basalt.state === 'loaded';
+    const states = Object.values(AppState.engines || {})
+      .map(e => e && e.state);
     welcome.textContent = 'שלום! אני ' + AppState.agentName + '. ' +
-      (basalt ? 'המוח טעון ומוכן.'
-              : 'המוח כבוי כרגע, אפשר להדליק בהגדרות, מנוע ומודלים.');
+      (states.includes('loaded') ? 'המוח טעון ומוכן.'
+       : states.includes('on')
+         ? 'המנוע דלוק אבל אין מודל טעון, אפשר לטעון בהגדרות, מנוע ומודלים.'
+         : 'המוח כבוי כרגע, אפשר להדליק בהגדרות, מנוע ומודלים.');
   }
   if (AppState.agent) loadHistory();
 })();

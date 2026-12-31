@@ -1,5 +1,9 @@
 """Approved long-term memory: proposal first, David approves.
 
+Automatic vector memory (David chose automatic, 2026-12-31)
+lives in vector_memory.py beside this approved path; memory.md
+entries are imported there so retrieval finds them too.
+
 A conversation is a closed sandbox. The only thing that crosses
 into later conversations of the same agent is memory.md, and
 only entries David approved. Flow:

@@ -10,7 +10,8 @@ Precedence, the same in this service and in the tools service:
 a key present in agent.json wins over the seed definition, a key
 missing from agent.json falls back to the seed, and with neither
 the defaults are root_capable false, tool_profile "standard",
-read_scope "sandbox". So editing config/system.json after
+read_scope "sandbox", temperature None (engine default).
+So editing config/system.json after
 install does not change a key install already wrote into
 agent.json -- edit agent.json (or delete the key there) to
 change an existing agent. The fallback is also the migration
@@ -36,6 +37,10 @@ What differs per agent is permission, in three parts:
                  readonly. An unknown profile fails closed:
                  the agent is offered no tools at all, and the
                  tools service refuses its calls.
+  temperature    optional number 0..2 sent to the brain on every
+                 turn; missing/None keeps the engine default,
+                 so other agents are unchanged. Code is 0.15:
+                 determinism and syntax accuracy over creativity.
   read_scope     "sandbox" (conversation + own workspace) or,
                  readonly only, "system": read/list across the
                  system tree, sensitive paths excluded by the
@@ -57,6 +62,7 @@ tombstone. The default agent and the last remaining agent
 cannot be deleted.
 """
 import json
+import math
 import os
 import shutil
 import tempfile
@@ -97,6 +103,18 @@ def _read_text(path, limit):
             return f.read(limit + 1)[:limit]
     except OSError:
         return ""
+
+
+def valid_temperature(value):
+    """A usable temperature: a finite number in 0..2, not bool."""
+    return (isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and math.isfinite(value) and 0 <= value <= 2)
+
+
+def normalize_temperature(value):
+    """Float temperature, or None for engine default/invalid."""
+    return float(value) if valid_temperature(value) else None
 
 
 def tools_for_profile(tool_profile):
@@ -140,6 +158,12 @@ class Registry:
             definition.get("root_capable") is True)
         definition.setdefault("tool_profile", "standard")
         definition.setdefault("read_scope", "sandbox")
+        definition["temperature"] = normalize_temperature(
+            definition.get("temperature"))
+        # Automatic vector memory switch; missing means default
+        # (on, except readonly agents -- see vector_memory).
+        if not isinstance(definition.get("memory_auto"), bool):
+            definition["memory_auto"] = None
         definition["tools"] = tools_for_profile(
             definition["tool_profile"])
         definition.pop("model", None)  # brain is interchangeable
@@ -181,7 +205,8 @@ class Registry:
                 seed = definitions.get(entry.name, {})
                 base = dict(seed)
                 for key in ("name", "root_capable", "tool_profile",
-                            "read_scope"):
+                            "read_scope", "temperature",
+                            "memory_auto"):
                     if key in meta:
                         base[key] = meta[key]
                 base.update({
@@ -205,6 +230,8 @@ class Registry:
                 "root_capable": d["root_capable"],
                 "tool_profile": d["tool_profile"],
                 "read_scope": d["read_scope"],
+                "temperature": d.get("temperature"),
+                "memory_auto": d.get("memory_auto"),
                 "tools": d["tools"],
                 "default": d["id"] == self.config.get("default_agent"),
                 "seed": d["id"] in self._seeds,
@@ -288,11 +315,12 @@ class Registry:
                 "root_capable": bool(seed.get("root_capable")),
                 "tool_profile": seed.get("tool_profile", "standard"),
                 "read_scope": seed.get("read_scope", "sandbox"),
+                "temperature": seed.get("temperature"),
             })
         return result
 
     def _validate_fields(self, name, personality, tool_profile,
-                         read_scope):
+                         read_scope, temperature=None):
         """Shared create/update validation. Returns error or None."""
         if not isinstance(name, str) or not name.strip():
             return ("name must be text", 400)
@@ -306,6 +334,10 @@ class Registry:
             return ("unknown tool_profile", 400)
         if read_scope not in READ_SCOPES:
             return ("unknown read_scope", 400)
+        if temperature is not None and \
+                not valid_temperature(temperature):
+            return ("temperature must be a number between 0 and 2",
+                    400)
         if read_scope == "system" and tool_profile != "readonly":
             return ("read_scope system requires tool_profile readonly",
                     400)
@@ -319,6 +351,8 @@ class Registry:
             "root_capable": definition["root_capable"],
             "tool_profile": definition["tool_profile"],
             "read_scope": definition["read_scope"],
+            "temperature": definition.get("temperature"),
+            "memory_auto": definition.get("memory_auto"),
             "tools": definition["tools"],
             "default": definition["id"] ==
                        self.config.get("default_agent"),
@@ -346,7 +380,7 @@ class Registry:
 
     def create(self, agent_id, name, personality="", root_capable=False,
                tool_profile="standard", read_scope="sandbox",
-               template=None):
+               template=None, temperature=None):
         """Create a fresh agent folder. Returns (definition, error).
 
         template names a personality template; it only fills an
@@ -363,8 +397,10 @@ class Registry:
                 return None, ("unknown template", 400)
             if not personality:
                 personality = match[0]["personality"]
+            if temperature is None:
+                temperature = match[0].get("temperature")
         error = self._validate_fields(name, personality, tool_profile,
-                                      read_scope)
+                                      read_scope, temperature)
         if error:
             return None, error
         if self.get(agent_id):
@@ -377,6 +413,7 @@ class Registry:
             "root_capable": bool(root_capable),
             "tool_profile": tool_profile,
             "read_scope": read_scope,
+            "temperature": normalize_temperature(temperature),
             "personality": personality,
             "home_dir": os.path.join(self.agents_dir, agent_id),
         })
@@ -392,7 +429,7 @@ class Registry:
 
     def update(self, agent_id, name, personality, memory=None,
                root_capable=False, tool_profile="standard",
-               read_scope="sandbox"):
+               read_scope="sandbox", temperature=None):
         """Edit an agent in place. Returns (detail, error).
 
         Writes agent.json (unknown keys preserved), personality.md
@@ -406,7 +443,7 @@ class Registry:
         except ValueError as error:
             return None, (str(error), 400)
         error = self._validate_fields(name, personality, tool_profile,
-                                      read_scope)
+                                      read_scope, temperature)
         if error:
             return None, error
         if memory is not None:
@@ -426,6 +463,7 @@ class Registry:
             "id": agent_id, "name": name.strip(),
             "root_capable": bool(root_capable),
             "tool_profile": tool_profile, "read_scope": read_scope,
+            "temperature": normalize_temperature(temperature),
             "personality": personality,
         })
         meta = {}
@@ -443,6 +481,7 @@ class Registry:
             "root_capable": bool(root_capable),
             "tool_profile": tool_profile,
             "read_scope": read_scope,
+            "temperature": normalize_temperature(temperature),
         })
         _atomic_write(os.path.join(home, "agent.json"),
                       json.dumps(meta, ensure_ascii=False, indent=2)
@@ -453,6 +492,35 @@ class Registry:
             _atomic_write(os.path.join(home, "memory.md"), memory)
         self.refresh()
         return self.detail(agent_id)
+
+    def set_memory_auto(self, agent_id, auto):
+        """Flip one agent's automatic-memory switch in agent.json."""
+        try:
+            agent_id = safe_id(agent_id, "agent")
+        except ValueError as error:
+            return None, (str(error), 400)
+        definition = self.get(agent_id)
+        if not definition:
+            return None, ("unknown agent", 404)
+        home = definition.get("home_dir") or os.path.join(
+            self.agents_dir or "", agent_id)
+        ensure_agent(home, definition)
+        meta = {}
+        try:
+            with open(os.path.join(home, "agent.json"),
+                      encoding="utf-8") as f:
+                meta = json.load(f)
+        except (OSError, ValueError):
+            meta = {}
+        if not isinstance(meta, dict):
+            meta = {}
+        meta["id"] = agent_id
+        meta["memory_auto"] = bool(auto)
+        _atomic_write(os.path.join(home, "agent.json"),
+                      json.dumps(meta, ensure_ascii=False, indent=2)
+                      + "\n")
+        self.refresh()
+        return {"agent": agent_id, "auto": bool(auto)}, None
 
     def delete(self, agent_id):
         """Delete an agent and its whole folder.

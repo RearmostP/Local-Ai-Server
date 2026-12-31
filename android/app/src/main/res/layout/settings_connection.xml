@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?><LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:background="@drawable/bg_surface" android:padding="16dp">
+<TextView android:id="@+id/connStatus" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="בודק…" android:textColor="@color/text" android:textSize="16sp"/>
+<TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="https://local-ai-server.example.ts.net:10443" android:textColor="@color/muted" android:layout_marginTop="10dp"/>
+<Button android:id="@+id/checkConnBtn" android:layout_width="match_parent" android:layout_height="52dp" android:text="בדוק חיבור" android:textColor="#0A0A0A" android:background="@drawable/bg_white" android:layout_marginTop="16dp"/></LinearLayout>

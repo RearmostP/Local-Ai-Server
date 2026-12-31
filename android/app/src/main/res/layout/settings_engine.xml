@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:orientation="vertical">
+
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="vertical" android:background="@drawable/bg_surface" android:padding="16dp">
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:text="מנוע הרצה פעיל (בלעדי)" android:textColor="@color/text"/>
+
+        <!-- Joined segmented control: one track, two segments, no gap.
+             In RTL Ollama is the right segment, Basalt the left one.
+             The active engine gets a white outline (set in renderEngines). -->
+        <LinearLayout android:layout_width="match_parent" android:layout_height="56dp"
+            android:orientation="horizontal" android:layout_marginTop="12dp"
+            android:background="@drawable/bg_segment_track" android:padding="4dp">
+            <Button android:id="@+id/engineOllama"
+                android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent"
+                android:text="Ollama" android:textColor="@color/muted" android:textSize="16sp"
+                android:background="@android:color/transparent" android:textAllCaps="false"/>
+            <Button android:id="@+id/engineBasalt"
+                android:layout_width="0dp" android:layout_weight="1" android:layout_height="match_parent"
+                android:text="Basalt" android:textColor="@color/muted" android:textSize="16sp"
+                android:background="@android:color/transparent" android:textAllCaps="false"/>
+        </LinearLayout>
+    </LinearLayout>
+
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="horizontal" android:gravity="center_vertical"
+        android:background="@drawable/bg_surface" android:padding="16dp" android:layout_marginTop="10dp">
+        <LinearLayout android:layout_width="0dp" android:layout_weight="1"
+            android:layout_height="wrap_content" android:orientation="vertical">
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:text="מודל טעון כרגע ב־VRAM" android:textColor="@color/muted" android:textSize="13sp"/>
+            <TextView android:id="@+id/activeModel" android:layout_width="wrap_content"
+                android:layout_height="wrap_content" android:text="—" android:textColor="@color/text"/>
+        </LinearLayout>
+        <Button android:id="@+id/unloadBtn"
+            android:layout_width="wrap_content" android:layout_height="36dp" android:minHeight="0dp"
+            android:text="Unload" android:textColor="@color/text" android:textSize="13sp"
+            android:background="@drawable/bg_surface2" android:textAllCaps="false"
+            android:paddingStart="14dp" android:paddingEnd="14dp"/>
+    </LinearLayout>
+
+    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:text="מודלים זמינים לטעינה" android:textColor="@color/muted"
+        android:layout_marginTop="16dp" android:layout_marginBottom="8dp"/>
+    <LinearLayout android:id="@+id/modelList" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:orientation="vertical"/>
+</LinearLayout>

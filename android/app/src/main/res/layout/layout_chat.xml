@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/chatScreen" android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="gone" android:background="@color/bg">
+ <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical">
+  <RelativeLayout android:layout_width="match_parent" android:layout_height="64dp" android:padding="10dp">
+   <ImageButton android:id="@+id/menuBtn" android:layout_width="44dp" android:layout_height="44dp" android:src="@drawable/ic_menu" android:background="@drawable/bg_surface" android:padding="11dp" android:contentDescription="תפריט"/>
+   <Button android:id="@+id/agentPickerBtn" android:layout_width="wrap_content" android:layout_height="44dp" android:layout_centerInParent="true" android:text="אג׳נט ▾" android:textColor="@color/text" android:background="@drawable/bg_surface" android:paddingStart="18dp" android:paddingEnd="18dp"/>
+  </RelativeLayout>
+  <ScrollView android:id="@+id/messagesScroll" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1" android:fillViewport="true">
+   <LinearLayout android:id="@+id/messages" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:padding="16dp"/>
+  </ScrollView>
+  <LinearLayout android:id="@+id/attachChip" android:layout_width="wrap_content" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical" android:background="@drawable/bg_surface2" android:padding="8dp" android:layout_marginStart="16dp" android:visibility="gone">
+   <TextView android:id="@+id/attachName" android:layout_width="wrap_content" android:layout_height="wrap_content" android:textColor="@color/text"/>
+   <Button android:id="@+id/attachClear" android:layout_width="36dp" android:layout_height="36dp" android:text="✕" android:textColor="@color/muted" android:background="@android:color/transparent"/>
+  </LinearLayout>
+  <LinearLayout android:id="@+id/commandBar" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical" android:background="@drawable/bg_input" android:layout_margin="12dp" android:padding="6dp">
+   <ImageButton android:id="@+id/attachBtn" android:layout_width="44dp" android:layout_height="44dp" android:src="@drawable/ic_attach" android:background="@android:color/transparent" android:padding="10dp" android:contentDescription="צרף קובץ"/>
+   <EditText android:id="@+id/promptInput" android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content" android:minHeight="44dp" android:maxLines="5" android:hint="שאל כל דבר..." android:textColor="@color/text" android:textColorHint="@color/muted" android:background="@android:color/transparent" android:imeOptions="actionSend"/>
+   <ImageButton android:id="@+id/sendBtn" android:layout_width="29dp" android:layout_height="29dp" android:src="@drawable/ic_send" android:background="@drawable/bg_white" android:padding="7dp" android:scaleType="fitCenter" android:contentDescription="שלח"/>
+  </LinearLayout>
+ </LinearLayout>
+ <View android:id="@+id/sidebarBackdrop" android:layout_width="match_parent" android:layout_height="match_parent" android:background="#99000000" android:visibility="gone"/>
+ <LinearLayout android:id="@+id/sidebar" android:layout_width="300dp" android:layout_height="match_parent" android:layout_gravity="start" android:orientation="vertical" android:background="@color/surface" android:padding="14dp" android:visibility="gone" android:elevation="16dp">
+  <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
+   <Button android:id="@+id/newChatBtn" android:layout_width="0dp" android:layout_weight="1" android:layout_height="52dp" android:text="✎  שיחה חדשה" android:textColor="@color/text" android:background="@drawable/bg_surface2"/>
+   <ImageButton android:id="@+id/rootBtn" android:layout_width="52dp" android:layout_height="52dp" android:layout_marginStart="8dp" android:src="@drawable/ic_root" android:background="@drawable/bg_surface2" android:padding="14dp" android:contentDescription="Root"/>
+  </LinearLayout>
+  <EditText android:id="@+id/searchInput" android:layout_width="match_parent" android:layout_height="52dp" android:hint="חיפוש שיחות…" android:textColor="@color/text" android:textColorHint="@color/muted" android:background="@drawable/bg_input" android:padding="14dp" android:layout_marginTop="12dp"/>
+  <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="היסטוריה" android:textColor="@color/muted" android:textSize="13sp" android:layout_marginTop="16dp" android:layout_marginBottom="6dp"/>
+  <ScrollView android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"><LinearLayout android:id="@+id/historyList" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical"/></ScrollView>
+  <Button android:id="@+id/settingsBtn" android:layout_width="match_parent" android:layout_height="52dp" android:text="⚙  הגדרות" android:textColor="@color/text" android:background="@android:color/transparent" android:gravity="start|center_vertical"/>
+ </LinearLayout>
+</FrameLayout>

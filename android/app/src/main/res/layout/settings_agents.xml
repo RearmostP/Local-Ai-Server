@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?><LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical">
+<LinearLayout android:id="@+id/agentList" android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical"/>
+<Button android:id="@+id/createAgentOpen" android:layout_width="match_parent" android:layout_height="56dp" android:text="יצירת אג׳נט" android:textColor="#0A0A0A" android:background="@drawable/bg_white" android:layout_marginTop="12dp"/>
+<Button android:id="@+id/editAgentOpen" android:layout_width="match_parent" android:layout_height="56dp" android:text="עריכת אג׳נט" android:textColor="@color/text" android:background="@drawable/bg_surface2" android:layout_marginTop="10dp"/></LinearLayout>

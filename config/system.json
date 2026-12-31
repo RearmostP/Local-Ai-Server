@@ -24,6 +24,7 @@
     {
       "id": "code",
       "name": "קוד",
+      "temperature": 0.15,
       "root_capable": true,
       "tool_profile": "standard",
       "read_scope": "sandbox"
@@ -47,7 +48,8 @@
       "name": "Code Review",
       "root_capable": false,
       "tool_profile": "readonly",
-      "read_scope": "system"
+      "read_scope": "system",
+      "memory_auto": false
     }
   ],
   "tools": {
@@ -71,7 +73,23 @@
       "github.com",
       "raw.githubusercontent.com",
       "api.github.com",
-      "codeload.github.com"
+      "codeload.github.com",
+      "pypi.org",
+      "files.pythonhosted.org",
+      "crates.io",
+      "index.crates.io",
+      "static.crates.io",
+      "repo.maven.apache.org",
+      "repo1.maven.org",
+      "dl.google.com",
+      "maven.google.com",
+      "plugins.gradle.org",
+      "plugins-artifacts.gradle.org",
+      "services.gradle.org",
+      "downloads.gradle.org",
+      "packages.jetbrains.team",
+      "maven.pkg.jetbrains.space",
+      "download.jetbrains.com"
     ],
     "exec_output_limit_bytes": 262144,
     "edit_max_bytes": 5242880,
@@ -88,7 +106,14 @@
     "chat_timeout_seconds": 900,
     "tool_result_max_chars": 14000,
     "attachment_retention_days": 30,
-    "attachment_max_files": 200
+    "attachment_max_files": 200,
+    "vector_memory": {
+      "enabled": true,
+      "qdrant_url": "http://127.0.0.1:6333",
+      "model": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+      "retrieve_limit": 5,
+      "min_score": 0.35
+    }
   },
   "web": {
     "hardware_monitor": true,

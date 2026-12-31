@@ -251,3 +251,75 @@ def cancellable_json_request(method, url, payload=None, headers=None,
         if token is not None:
             token.detach_closer(closer)
         _close_connection(connection)
+
+
+def cancellable_stream_request(method, url, payload=None, headers=None,
+                               timeout=30, token=None, on_line=None):
+    """Streaming HTTP request, one response line at a time.
+
+    on_line(bytes) is called for every line as it arrives (SSE
+    from an engine or the next service), so the caller can
+    forward each token immediately instead of waiting for the
+    whole answer. timeout is socket inactivity, not total time:
+    a long generation that keeps emitting tokens is fine, a
+    silent upstream is not. Returns (status, error_body): on a
+    non-200 the body is read whole (capped) and returned for the
+    caller's private log, and on_line is never called. Raises
+    CancelledError when stopped; cancelling closes the socket,
+    which is what stops the engine mid-generation.
+    """
+    if token is not None:
+        token.raise_if_cancelled()
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError("unsupported upstream URL")
+    connection_class = (http.client.HTTPSConnection
+                        if parts.scheme == "https"
+                        else http.client.HTTPConnection)
+    connection = connection_class(parts.hostname, parts.port,
+                                  timeout=timeout)
+    closer = lambda: _close_connection(connection)  # noqa: E731
+    body = None
+    request_headers = dict(headers or {})
+    request_headers.setdefault("Accept", "text/event-stream")
+    if payload is not None:
+        body = json.dumps(payload, ensure_ascii=False).encode()
+        request_headers.setdefault("Content-Type", "application/json")
+    path = parts.path or "/"
+    if parts.query:
+        path += "?" + parts.query
+    try:
+        connection.connect()
+        if token is not None:
+            token.attach_closer(closer)
+            token.raise_if_cancelled()
+        connection.request(method, path, body=body,
+                           headers=request_headers)
+        response = connection.getresponse()
+        status = response.status
+        if status != 200:
+            raw = response.read(65536)
+            if token is not None:
+                token.raise_if_cancelled()
+            return status, raw
+        while True:
+            if token is not None:
+                token.raise_if_cancelled()
+            line = response.readline()
+            if not line:
+                break
+            if on_line is not None:
+                on_line(line)
+        if token is not None:
+            token.raise_if_cancelled()
+        return status, None
+    except CancelledError:
+        raise
+    except Exception:
+        if token is not None and token.cancelled:
+            raise CancelledError("request cancelled") from None
+        raise
+    finally:
+        if token is not None:
+            token.detach_closer(closer)
+        _close_connection(connection)

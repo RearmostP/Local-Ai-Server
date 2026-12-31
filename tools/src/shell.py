@@ -5,7 +5,8 @@ allowed dirs are bound writable, system dirs read-only, no /etc,
 no home, and no direct network. The one network door is the
 allowlist proxy (netproxy.py): https_proxy inside points at a
 forwarder to a Unix socket bound in from outside, and only
-GitHub hosts on port 443 pass (exec_network_allowlist in config;
+Package-registry hosts (GitHub, PyPI, crates.io, Maven
+Central, Google Maven, Gradle, JetBrains) on port 443 pass (exec_network_allowlist in config;
 empty list = no network at all). A working-dir check alone is
 not a boundary, because `cat /etc/hostname` ignores the working
 dir. With root the command runs directly, anywhere. Every call

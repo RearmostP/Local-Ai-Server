@@ -64,13 +64,38 @@ function makeCopyButton(getText, label, className){
   };
   return btn;
 }
-function addAgentMessage(text){
+/* הודעת אג'נט חיה: נוצרת ריקה, הטקסט מתעדכן תוך כדי הזרמה,
+   ובסוף finish מוסיף כפתורי העתקה. markdown בורח HTML קודם,
+   אז רינדור חלקי בטוח גם באמצע מילה/בלוק קוד. */
+function startAgentMessage(){
   const c = document.getElementById('messagesContainer');
   const el = document.createElement('div');
   el.className = 'msg-wrap';
   el.innerHTML = '<div class="msg-text md"></div>';
   const body = el.firstChild;
-  body.innerHTML = markdown(text);
+  c.appendChild(el);
+  let renderQueued = false;
+  return {
+    el, body, text: '',
+    setText(text){
+      this.text = String(text == null ? '' : text);
+      if (renderQueued) return;
+      renderQueued = true;
+      requestAnimationFrame(() => {
+        renderQueued = false;
+        body.innerHTML = markdown(this.text);
+        scrollMessages();
+      });
+    },
+    finish(text){
+      this.text = String(text == null ? this.text : text);
+      body.innerHTML = markdown(this.text);
+      finishAgentMessage(el, body, this.text);
+      scrollMessages();
+    },
+  };
+}
+function finishAgentMessage(el, body, text){
   /* כפתור העתקה לכל בלוק קוד: מעתיק את הקוד הגולמי בלבד,
      בלי תגיות הצביעה של highlight.js (textContent). */
   body.querySelectorAll('pre').forEach(pre => {
@@ -89,7 +114,10 @@ function addAgentMessage(text){
     () => String(text == null ? '' : text),
     'העתק הודעה', 'copy-btn copy-msg-btn'));
   el.appendChild(actions);
-  c.appendChild(el); scrollMessages();
+}
+function addAgentMessage(text){
+  const msg = startAgentMessage();
+  msg.finish(text);
 }
 /* מעבר שיחה/אג'נט/מנוע מנקה את זיכרון המודל בשרת.
    הפרומפט נבנה מהדיסק בכל תור, אז אין מה שיישאר מהשיחה הקודמת.
@@ -165,8 +193,8 @@ function restoreInput(rawText, att) {
 }
 /* עצירת תשובה: לכל שליחה request_id שעובר עד המנוע. כפתור
    העצירה שולח אותו ל-/api/chat/stop, השרת סוגר את החיבור
-   למוח, והבקשה המקורית חוזרת עם stopped. אין טקסט חלקי:
-   הייצור לא מוזרם, אז המצב הוא "[התשובה נעצרה]" ברור. */
+   למוח, והזרם חוזר עם stopped והטקסט החלקי שכבר הופיע
+   על המסך נשמר, עם "[התשובה נעצרה]" בסופו. */
 const SEND_ICON = '<svg class="icon-sm" fill="none" stroke="currentColor" ' +
   'stroke-width="2.4" viewBox="0 0 24 24"><path stroke-linecap="round" ' +
   'stroke-linejoin="round" d="M13.5 4.5 21 12m0 0-7.5 7.5M21 12H3" /></svg>';
@@ -185,10 +213,6 @@ function setSendingUi(sending, stopping) {
     btn.title = sending ? 'עצור תשובה' : 'שלח';
     btn.disabled = !!stopping;
   }
-  document.querySelectorAll('.stop-btn').forEach(b => {
-    b.disabled = !!stopping;
-    b.textContent = stopping ? 'עוצר…' : 'עצור';
-  });
 }
 function sendOrStop() {
   if (AppState.sending) stopResponse();
@@ -253,21 +277,32 @@ async function sendMessage() {
     '<span class="thinking-dot dot-1"></span>' +
     '<span class="thinking-dot dot-2"></span>' +
     '<span class="thinking-dot dot-3"></span>';
-  const stopBtn = document.createElement('button');
-  stopBtn.className = 'stop-btn';
-  stopBtn.type = 'button';
-  stopBtn.textContent = 'עצור';
-  stopBtn.title = 'עצור תשובה';
-  stopBtn.onclick = stopResponse;
-  thinking.appendChild(stopBtn);
+  /* אין כפתור עצירה ליד החשיבה; העצירה רק מכפתור השליחה
+     בתחתית שהופך לעצירה בזמן תשובה. */
   c.appendChild(thinking); scrollMessages();
   const started = performance.now();
+  /* הזרמה חיה: המילים מופיעות כשהמוח מקליד אותן. ההודעה
+     נוצרת בדלתא הראשונה; עד אז שורת החשיבה על המסך. */
+  let live = null;
+  let partial = '';
+  const toolStatus = document.createElement('span');
+  toolStatus.className = 'thinking-tool';
+  thinking.appendChild(toolStatus);
   try {
-    const data = await apiPost('/api/chat', {
+    const doneEvent = await apiPostStream('/api/chat', {
       agent: current.agent, session: current.session,
       text, root: AppState.rootMode, attachment: att || null,
-      request_id: current.id,
-    }, {signal: current.controller.signal});
+      request_id: current.id, stream: true,
+    }, {signal: current.controller.signal, onEvent: event => {
+      if (event.type === 'delta' && event.text) {
+        if (!live) { thinking.remove(); live = startAgentMessage(); }
+        partial += event.text;
+        live.setText(partial);
+      } else if (event.type === 'tool') {
+        toolStatus.textContent = 'משתמש בכלי: ' + (event.tool || '');
+      }
+    }});
+    const data = (doneEvent && doneEvent.result) || {};
     thinking.remove();
     const secs = Math.max(1, Math.round((performance.now() - started) / 1000));
     const thought = document.createElement('div');
@@ -277,10 +312,12 @@ async function sendMessage() {
       : 'Thought for ' + secs + 's';
     c.appendChild(thought);
     if (data.stopped) {
-      addAgentMessage(data.reply || '[התשובה נעצרה]');
+      const reply = data.reply || partial || '[התשובה נעצרה]';
+      if (live) live.finish(reply); else addAgentMessage(reply);
       loadHistory();
     } else if (data.reply) {
-      addAgentMessage(data.reply);
+      if (live) live.finish(data.reply);
+      else addAgentMessage(data.reply);
       loadHistory();
     } else {
       restoreInput(rawText, att);
@@ -295,7 +332,9 @@ async function sendMessage() {
       thought.className = 'msg-wrap thought-line';
       thought.textContent = 'נעצר אחרי ' + secs + 's';
       c.appendChild(thought);
-      addAgentMessage('[התשובה נעצרה]');
+      const reply = partial
+        ? partial + '\n\n[התשובה נעצרה]' : '[התשובה נעצרה]';
+      if (live) live.finish(reply); else addAgentMessage(reply);
       loadHistory();
     } else {
       restoreInput(rawText, att);
@@ -444,7 +483,7 @@ async function confirmDeleteChat() {
   } catch (e) { showToast('המחיקה נכשלה, החיבור לשרת נכשל'); }
 }
 
-/* סיכום שיחה לזיכרון: המוח מציע, דוד מאשר. שום דבר לא נכתב
+/* סיכום שיחה לזיכרון: המוח מציע, המשתמש מאשר. שום דבר לא נכתב
    ל-memory.md לפני האישור, והטקסט ניתן לעריכה לפני שמירה. */
 let pendingMemory = null;
 async function proposeMemory() {

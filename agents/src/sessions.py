@@ -29,12 +29,14 @@ import json
 import os
 import re
 import shutil
-import tempfile
 import threading
 
 import errors
+import vector_memory
 from workspace import (agent_home, conversation_dir, load_session,
-                       safe_session_id)
+                       read_conversation_meta, safe_session_id,
+                       session_id_no_memory,
+                       write_conversation_meta)
 
 
 def _safe_id(value):
@@ -237,8 +239,15 @@ def list_sessions(config, registry, agent_id, query=""):
         if needle and needle not in title.casefold() and \
                 not _content_matches(chat_file, needle):
             continue
-        sessions.append({"id": session_id, "title": title,
-                         "renamed": renamed, "mtime": mtime})
+        meta = read_conversation_meta(
+            os.path.dirname(folder), session_id) \
+            if meta_key else {}
+        sessions.append({
+            "id": session_id, "title": title,
+            "renamed": renamed, "mtime": mtime,
+            "no_memory": bool(
+                session_id_no_memory(session_id)
+                or meta.get("no_memory") is True)})
     # Prune index entries whose session file is gone.
     with _title_index_lock:
         cached = _title_index.get(folder, {})
@@ -267,30 +276,20 @@ def rename_session(config, registry, agent_id, session_id, title):
     folder = os.path.realpath(os.path.join(home, "conversations"))
     sandbox = conversation_dir(home, safe)
     session_path = os.path.join(sandbox, "chat.jsonl")
-    meta_path = os.path.join(sandbox, "meta.json")
     # A listed conversation may have no chat.jsonl yet; renaming
     # it (meta.json in its folder) still works.
     if not os.path.isdir(sandbox):
         return {"error": "session not found", "http_status": 404}
     cleaned = clean_title(title)
     try:
-        if not cleaned:
-            try:
-                os.remove(meta_path)
-            except FileNotFoundError:
-                pass
+        # Preserve other meta keys (no_memory marker): renaming
+        # a test session must not un-exclude it from memory.
+        meta = read_conversation_meta(home, safe)
+        if cleaned:
+            meta["title"] = cleaned
         else:
-            fd, tmp = tempfile.mkstemp(dir=sandbox, suffix=".tmp")
-            try:
-                with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    json.dump({"title": cleaned}, f, ensure_ascii=False)
-                os.replace(tmp, meta_path)
-            except BaseException:
-                try:
-                    os.remove(tmp)
-                except OSError:
-                    pass
-                raise
+            meta.pop("title", None)
+        write_conversation_meta(home, safe, meta)
     except OSError as error:
         errors.log_private(f"rename session {agent_id}/{safe} failed", error)
         return {"error": "rename failed", "http_status": 500}
@@ -326,6 +325,9 @@ def delete_session(config, registry, agent_id, session_id):
                 "http_status": 500}
     folder = os.path.realpath(os.path.join(home, "conversations"))
     _index_forget(folder, safe)
+    # Auto memories from this conversation die with it; manual
+    # and memory.md memories stay (David put them there).
+    vector_memory.delete_session_memories(config, agent_id, safe)
     errors.log_info(f"deleted session {agent_id}/{safe}")
     return {"deleted": True, "session": safe,
             "attachments_deleted": True, "sandbox_deleted": True}
@@ -347,4 +349,8 @@ def read_session(config, registry, agent_id, session_id):
         {"role": m["role"], "content": str(m.get("content", ""))}
         for m in messages if m.get("role") in ("user", "assistant")
     ]
-    return {"session": safe, "messages": visible}
+    meta = read_conversation_meta(
+        agent_home(config, definition), safe)
+    return {"session": safe, "messages": visible,
+            "no_memory": bool(session_id_no_memory(safe)
+                              or meta.get("no_memory") is True)}

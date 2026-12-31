@@ -5,7 +5,9 @@
 Root בצ'אט), `tool_profile` (`standard` — כל הכלים, או
 `readonly` — רק `read_file`/`list_dir`, נאכף בשירות הכלים)
 ו־`read_scope` (`sandbox`, או `system` לאג'נט readonly בלבד —
-קריאה בכל עץ המערכת חוץ מנתיבים רגישים). Code Review הוא
+קריאה בכל עץ המערכת חוץ מנתיבים רגישים) ו־`temperature`
+אופציונלי (מספר 0–2; חסר/`null` = ברירת מחדל מנוע, בלי שינוי
+לשאר האג׳נטים. סוכן קוד: 0.15). Code Review הוא
 `readonly` + `system`. המוח מתחלף ולא מעניין את האג'נט; הוא
 מגיע רק דרך מנהל המודלים.
 
@@ -40,23 +42,34 @@ restart אבל בלי לפתוח ולפרסר את הקובץ בכל קריאת 
 
 ## Endpoints
 
-- `GET /status` — מי קיים: id, שם, האם מותר Root, `tool_profile`, `read_scope`, כלים שמוצעים למוח.
-- `POST /agents/create` — `{id, name, personality, root_capable, tool_profile?, read_scope?, template?}` יוצר אג'נט חדש עם תיקייה משלו, בלי restart. `template` ממלא אישיות ריקה מתבנית ב־`agents/templates/`. פרופיל/טווח לא מוכרים, או `read_scope: system` בלי `readonly`, נדחים ב־400.
+- `GET /status` — מי קיים: id, שם, האם מותר Root, `tool_profile`, `read_scope`, `temperature`, כלים שמוצעים למוח.
+- `POST /agents/create` — `{id, name, personality, root_capable, tool_profile?, read_scope?, temperature?, template?}` יוצר אג'נט חדש עם תיקייה משלו, בלי restart. `template` ממלא אישיות ריקה מתבנית ב־`agents/templates/`. פרופיל/טווח לא מוכרים, `temperature` מחוץ ל־0–2, או `read_scope: system` בלי `readonly`, נדחים ב־400. בלי `temperature` מפורש, תבנית באותו שם מספקת את שלה.
 - `GET /agents/templates` — תבניות אישיות לחלון היצירה, עם הרשאות מוצעות מהזרע באותו שם.
 - `GET /agents/detail?agent=<id>` — אג'נט אחד עם `personality` ו־`memory`, לחלון העריכה. לא מוכר 404, id לא תקין 400.
-- `POST /agents/update` — `{id, name, personality, memory?, root_capable, tool_profile, read_scope}` עורך במקום: `agent.json` (מפתחות לא מוכרים נשמרים), `personality.md`, ו־`memory.md` כש־`memory` נשלח (עריכת דוד בממשק היא האישור שלו). ה־id לא משתנה. כתיבה אטומית.
+- `POST /agents/update` — `{id, name, personality, memory?, root_capable, tool_profile, read_scope, temperature?}` עורך במקום: `agent.json` (מפתחות לא מוכרים נשמרים), `personality.md`, ו־`memory.md` כש־`memory` נשלח (עריכת המשתמש בממשק היא האישור שלו). ה־id לא משתנה. כתיבה אטומית.
 - `POST /agents/delete` — `{id}` מוחק את כל תיקיית האג'נט (שיחות, workspace, זיכרון) ורושם tombstone ב־`agents/.deleted-agents.json`, כדי שאג'נט זרע שנמחק לא יחזור מה־config, משירות הכלים או מהתקנה חוזרת. אג'נט ברירת המחדל והאג'נט האחרון מוגנים (409). יצירה מחדש של אותו id מנקה את ה־tombstone.
 - `POST /memory/propose` — `{agent, session}` המוח מסכם שיחה להצעת זיכרון; שום דבר לא נכתב.
-- `POST /memory/approve` — `{agent, session, proposal}` מוסיף ל־`memory.md`. בממשק זה קורה רק אחרי אישור דוד (CSRF).
+- `POST /memory/approve` — `{agent, session, proposal}` מוסיף ל־`memory.md`. בממשק זה קורה רק אחרי אישור המשתמש (CSRF).
+- זיכרון וקטורי אוטומטי (`src/vector_memory.py`, נבחר 2026-12-31): Qdrant ב־Docker על `127.0.0.1:6333` בלבד, נתונים ב־`data/memory/qdrant`, embedding ‏`sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` דרך fastembed על CPU בלבד (384 ממדים, מודל כ־450MB ב־`data/memory/models`, בלי GPU). אחרי כל תור המוח מחלץ עובדות עמידות ברקע (debounce ‏15 שניות, תורים מצטברים, עד 5 עובדות), בלי אישור; כפילויות מתמזגות ועדכון קרוב מחליף ישן. לפני כל תור נשלפות עד 5 עובדות רלוונטיות של אותו אג'נט בלבד (לא מהשיחה הנוכחית) ונכנסות כשכבת מערכת. `memory.md` המאושר מיובא פעם אחת (`source: memory.md`). כשל Qdrant/embedding הוא רך: הצ'אט עובד כרגיל עם `memory.md` בלבד.
+  - `GET /memory/list?agent=<id>` — `{agent, auto, global_auto, enabled, memories:[{id,text,source,source_session,date}]}`.
+  - `POST /memory/add` — `{agent, text}` זיכרון ידני. `POST /memory/update` — `{agent, id, text}`. `POST /memory/delete` — `{agent, id}`. בעלות נבדקת: id של אג'נט אחר הוא 404.
+  - `POST /memory/toggle` — `{agent, auto}` לאג'נט אחד (נשמר ב־`agent.json` כ־`memory_auto`), או `{auto}` בלי agent למתג גלובלי (`data/memory/settings.json`). ברירת מחדל: דלוק, חוץ מאג'נט readonly (Code Review כבוי).
+  - פרטיות: זיכרונות פר־אג'נט בלבד. מחיקת שיחה מוחקת את הזיכרונות האוטומטיים שיצאו ממנה; ידני ו־`memory.md` נשארים. מחיקת אג'נט מוחקת את כל זיכרונותיו.
+  - שיחות בדיקה לא נכנסות לזיכרון (כלל המשתמש, 2026-12-31): כשהעוזרת מדברת עם המוח או בודקת אותו, השיחה מסומנת `no_memory`. שלוש דרכים: `"no_memory": true` בגוף `POST /chat` (פנימי בלבד, לא מועבר מפרוקסי ה־web), session id שמתחיל `test-`/`internal-` (או `test_`/`internal_`), או סימון קיים ב־`meta.json` של השיחה. הסימון דביק: נשמר ב־`meta.json` (שינוי שם שומר אותו) ותורים הבאים באותה שיחה מוחרגים גם בלי הדגל. שיחה מסומנת מוחרגת גם מחילוץ וגם מאחזור. אימות חי של זכירה עצמה נעשה באג'נט זמני שנמחק אחר כך (מחיקת אג'נט מוחקת את זיכרונותיו), כדי שעובדת בדיקה לא תזהם אג'נט אמיתי.
 - `POST /context/reset` — `{agent, session, reason}` מנקה זיכרון מודל במעבר שיחה/אג'נט/מנוע. מחזיר `local_reset: true` תמיד (קאשים מקומיים נוקו), ו־`reset`/`brain_reset` אמיתיים רק כשמנהל המודלים אישר את הצד שלו — לא הצלחה גורפת כשאי אפשר להגיע אליו.
 - `GET /agents` — אותה רשימה.
 - `GET /sessions?agent=<id>&q=<טקסט>` — רשימת שיחות של אג'נט; `q` מסנן לפי כותרת ותוכן הודעות. כל תיקיית שיחה מופיעה, גם בלי הודעת user ראשונה וגם בלי `chat.jsonl` (כותרת מהודעת assistant ראשונה או placeholder), כדי שאפשר יהיה למחוק אותה מהממשק. כותרת ברירת מחדל וכותרת מותאמת שתיהן עד 80 תווים.
 - `GET /session?agent=<id>&session=<id>` — הודעות גלויות של שיחה.
-- `POST /chat` — `{agent, session, text, root?, attachment?, request_id?}`.
+- `POST /chat` — `{agent, session, text, root?, attachment?, request_id?, no_memory?}`. `no_memory: true` מסמן שיחת בדיקה/פנימית: בלי חילוץ ובלי אחזור זיכרון, דביק ב־`meta.json`. התוצאה מחזירה `no_memory`.
+  עם `"stream": true` התשובה היא SSE: אירועי `delta` כשהמוח
+  מקליד, אירועי `tool` כשכלי רץ, ואירוע `done` אחרון עם
+  אותה תוצאה כמו הצ'אט הרגיל. לולאת הכלים נשארת: כל סבב
+  מוזרם, קריאות כלי מורכבות מהשברים ומבוצעות כרגיל.
 - `POST /chat/stop` — `{agent, session, request_id}`. עוצר את התור
   הזה בשרת: סוגר את החיבור למנהל המודלים, מעביר עצירה הלאה
-  למנוע, וכותב לשיחה את הודעת המשתמש ואחריה `[התשובה נעצרה]`
-  (בלי הודעת משתמש יתומה ובלי תשובה חצי־כתובה). התור המקורי
+  למנוע, וכותב לשיחה את הודעת המשתמש ואחריה הטקסט החלקי
+  שכבר הוצג במסך ו־`[התשובה נעצרה]` בסופו (בלי הודעת
+  משתמש יתומה; מילים שכבר נראו לא נזרקות). התור המקורי
   חוזר עם `stopped: true`. עצירה שמגיעה לפני שהתור נרשם נשמרת
   כ־tombstone קצר והתור נעצר מיד כשהוא מגיע. ההעברה למנהל
   המודלים (`/chat/cancel`) מנסה שוב עד 3 פעמים עם backoff
@@ -177,9 +190,11 @@ agents/<id>/
 
 שיחה היא ארגז חול סגור: היסטוריה, מצורפים וקבצים כתובים
 בתוכה, מחיקה מוחקת הכול, וכלים בלי Root מגיעים רק לארגז
-השיחה ול־workspace של אותו אג'נט. מעבר בין שיחות קורה רק
-דרך סיכום ל־memory.md באישור דוד; שיחה חדשה קוראת אישיות,
-זיכרון מאושר והיסטוריה שלה בלבד. הפרומפט נבנה מהדיסק בכל
+השיחה ול־workspace של אותו אג'נט. מעבר בין שיחות קורה דרך
+סיכום ל־memory.md באישור המשתמש, ומאז 2026-12-31 גם דרך זיכרון
+וקטורי אוטומטי פר־אג'נט (Qdrant מקומי, חילוץ ברקע, אחזור
+לפני תור, עריכה ומחיקה מההגדרות); שיחה חדשה קוראת אישיות,
+זיכרון מאושר, עובדות רלוונטיות שנשלפו והיסטוריה שלה בלבד. הפרומפט נבנה מהדיסק בכל
 תור, ובכל מעבר שיחה/אג'נט/מנוע נקרא context reset שמנקה
 קאשים ומצב מוח. אדם הניסיוני לא הועבר למבנה החדש; נתוניו
 בארכיון מחוץ לעץ החי. אג'נטי זרע מוגדרים במקור אחד,
@@ -197,7 +212,7 @@ agents/<id>/
 `root_capable: true` (agent.json גובר על זרע ה־config), הרוט
 חייב להתבקש במתג, וחייב טוקן רוט תקף. בקשת רוט לאג'נט
 שאינו capable נדחית ב־403. אדם הוא capable כי מתג הרוט בצ'אט
-הוא הדרך של דוד לתת רוט. בנוסף: נעלי session משוחררות בסוף
+הוא הדרך של המשתמש לתת רוט. בנוסף: נעלי session משוחררות בסוף
 שיחה, כשל שירות כלים מדווח למוח במקום שתיקה, קובץ מצורף של
 תור שנכשל לפני כתיבה להיסטוריה נמחק, ויש תקרה כוללת לתור
 `chat_timeout_seconds` (ברירת מחדל 900).

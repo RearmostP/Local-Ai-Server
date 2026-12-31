@@ -13,6 +13,8 @@ Code lives in src/, one topic per file:
   src/prompt.py      prompt hierarchy with a character budget
   src/workspace.py   agent hierarchy folders, safe ids, chat files
   src/memory.py      approved memory: proposal, then David approves
+  src/vector_memory.py automatic vector memory: Qdrant + CPU
+                     embeddings, extract/retrieve per agent
   src/context.py     clear model memory on every transition
   src/sessions.py    list / search / rename / read / delete sessions
   src/attachments.py attachment save, limits, cleanup

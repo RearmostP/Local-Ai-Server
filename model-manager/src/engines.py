@@ -12,11 +12,11 @@ it: clicking Basalt while Ollama is still loading stops Ollama
 and loads Basalt.
 
 State is truthful: "loaded" means a model is actually resident,
-not merely that a wrapper process answers on its port. Basalt's
-wrapper can stay up after its model was unloaded, and Ollama
-serve runs happily with no model in VRAM; both used to report
-"loaded" and the settings screen showed a model that was not
-there. Each engine is probed for its resident models (Ollama
+not merely that a wrapper process answers on its port. Turning
+an engine on does NOT load a model (Basalt starts with --lazy,
+Ollama serve alone loads nothing): an engine that is up with no
+resident model reports "on", and the user loads a model
+explicitly from the UI list. "off" means the process is down. Each engine is probed for its resident models (Ollama
 can keep several; status reports all of them as loaded_models,
 with model = the first for compatibility) and its
 available models, and the last known available list is cached
@@ -298,8 +298,15 @@ class Engines(StartMixin, StopMixin):
         if entry["state"] != "loading":
             if name == "comfyui":
                 entry["state"] = "loaded" if up else "off"
+            elif resident:
+                entry["state"] = "loaded"
+            elif up:
+                # Engine on, no model resident: a real state of
+                # its own, not "off" (the process is up and the
+                # model list is loadable) and not "loaded".
+                entry["state"] = "on"
             else:
-                entry["state"] = "loaded" if resident else "off"
+                entry["state"] = "off"
 
     def status(self):
         self.refresh()

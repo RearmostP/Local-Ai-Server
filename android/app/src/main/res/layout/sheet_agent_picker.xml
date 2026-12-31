@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:layoutDirection="rtl" android:orientation="vertical"
+    android:background="@drawable/bg_sheet"
+    android:paddingStart="20dp" android:paddingEnd="20dp"
+    android:paddingTop="10dp" android:paddingBottom="24dp">
+
+    <View android:layout_width="44dp" android:layout_height="5dp"
+        android:layout_gravity="center_horizontal"
+        android:background="@drawable/bg_handle"/>
+
+    <TextView android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginTop="16dp" android:layout_marginBottom="12dp"
+        android:text="בחירת אג׳נט"
+        android:textColor="@color/text" android:textSize="18sp" android:textStyle="bold"/>
+
+    <ScrollView android:layout_width="match_parent" android:layout_height="wrap_content">
+        <LinearLayout android:id="@+id/sheetAgentList"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="vertical"/>
+    </ScrollView>
+</LinearLayout>

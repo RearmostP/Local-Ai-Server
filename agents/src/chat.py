@@ -46,12 +46,14 @@ import attachments as attachments_lib
 import errors
 import tokens
 import tools_client
+import vector_memory
 from cancellation import (CancelledError, CancellationRegistry,
-                          cancellable_json_request, valid_request_id)
+                          cancellable_json_request,
+                          cancellable_stream_request, valid_request_id)
 from prompt import budget_from, build_prompt, enforce_budget, truncate_middle
 from workspace import (agent_home, append_session, conversation_dir,
                        ensure_agent, ensure_conversation, load_session,
-                       safe_session_id)
+                       safe_session_id, session_no_memory)
 
 TOOL_GUIDANCE = (
     "You have tools. Use them when the task needs files, commands or "
@@ -184,12 +186,67 @@ def ask_brain(config, definition, messages, tools, timeout=600,
         "request_id": request_id,
         "timeout_seconds": timeout,
     }
+    if definition.get("temperature") is not None:
+        payload["temperature"] = definition["temperature"]
     status, data = cancellable_json_request(
         "POST", brain_url, payload=payload, headers=headers,
         timeout=timeout, token=token)
     if status != 200 and isinstance(data, dict):
         data.setdefault("http_status", status)
     return data
+
+
+def ask_brain_stream(config, definition, messages, tools, timeout=600,
+                     request_id=None, token=None, emit=None):
+    """Streaming ask_brain: delta events forwarded as they land.
+
+    Same return shape as ask_brain (assembled content + message
+    with tool_calls, or cancelled/error with partial content).
+    The model manager streams SSE; a stream that ends without a
+    done event is a brain failure, never a silent empty answer.
+    """
+    headers = tokens.internal_headers(config)
+    if headers is None:
+        raise RuntimeError("internal token missing, call not sent")
+    headers["Content-Type"] = "application/json"
+    brain_url = config["model_manager_url"].rstrip("/") + "/chat"
+    payload = {
+        "messages": messages,
+        "tools": tools,
+        "request_id": request_id,
+        "timeout_seconds": timeout,
+        "stream": True,
+    }
+    if definition.get("temperature") is not None:
+        payload["temperature"] = definition["temperature"]
+    result = {}
+
+    def on_line(line):
+        text = line.decode("utf-8", "replace").strip()
+        if not text.startswith("data:"):
+            return
+        data = text[5:].strip()
+        if not data:
+            return
+        try:
+            event = json.loads(data)
+        except ValueError:
+            return
+        if event.get("type") == "delta" and emit is not None:
+            emit(event)
+        elif event.get("type") == "done":
+            result.update(event.get("result") or {})
+
+    status, error_body = cancellable_stream_request(
+        "POST", brain_url, payload=payload, headers=headers,
+        timeout=timeout, token=token, on_line=on_line)
+    if status != 200:
+        errors.log_private(f"brain stream HTTP {status}", error_body)
+        return {"error": "brain unavailable", "http_status": 502}
+    if not result:
+        return {"error": "brain stream ended early",
+                "http_status": 502}
+    return result
 
 
 def _forward_cancel(config, request_id):
@@ -264,7 +321,8 @@ def cancel_chat(config, agent_id, session_id, request_id):
             "request_id": request_id}
 
 def chat(config, registry, agent_id, session_id, text, root=False,
-         attachment=None, root_token=None, request_id=None):
+         attachment=None, root_token=None, request_id=None, emit=None,
+         no_memory=False):
     # Root is a per-chat switch from the interface, honored only
     # when the server validated the X-Root-Token header and passes
     # the token here to forward to the tools service. It is not
@@ -274,6 +332,9 @@ def chat(config, registry, agent_id, session_id, text, root=False,
         return {"error": f"unknown agent: {agent_id}", "http_status": 404}
     if not isinstance(text, str):
         return {"error": "text must be a string", "http_status": 400}
+    if not isinstance(no_memory, bool):
+        return {"error": "no_memory must be a boolean",
+                "http_status": 400}
     try:
         session_id = safe_session_id(session_id)
     except ValueError as error:
@@ -303,6 +364,10 @@ def chat(config, registry, agent_id, session_id, text, root=False,
         workspace = ensure_agent(agent_home(config, definition),
                                  definition)
         ensure_conversation(workspace, session_id)
+        # Test/internal exclusion (David's rule): flag, prefix
+        # or sticky meta marker -> no extraction, no retrieval.
+        no_memory = session_no_memory(
+            workspace, session_id, requested=no_memory)
     except Exception as error:
         errors.log_private("ensure_agent failed", error)
         return {"error": "internal error", "http_status": 500}
@@ -319,7 +384,8 @@ def chat(config, registry, agent_id, session_id, text, root=False,
             return _chat_locked(config, definition, agent_id, session_id,
                                 text, root, attachment, root_token,
                                 workspace, token=token,
-                                request_id=request_id)
+                                request_id=request_id, emit=emit,
+                                no_memory=no_memory)
     except CancelledError:
         # Stopped while queued behind another turn on this
         # session: this turn never started, nothing was written.
@@ -331,18 +397,20 @@ def chat(config, registry, agent_id, session_id, text, root=False,
 
 def _chat_locked(config, definition, agent_id, session_id, text, root,
                  attachment, root_token, workspace, token=None,
-                 request_id=None):
+                 request_id=None, emit=None, no_memory=False):
     # Wrapper: any unexpected exception anywhere in the turn (also
     # before the brain loop, e.g. load_session/build_prompt) becomes
     # a JSON 500, and an attachment that never reached the history
     # is removed instead of orphaned until retention cleanup.
     state = {"saved": None, "user_persisted": False, "events": [],
              "user_message": None, "layers": None,
-             "assistant_persisted": False, "reply": None}
+             "assistant_persisted": False, "reply": None,
+             "partial": ""}
     try:
         return _chat_turn(config, definition, agent_id, session_id,
                           text, root, attachment, root_token, workspace,
-                          state, token=token, request_id=request_id)
+                          state, token=token, request_id=request_id,
+                          emit=emit, no_memory=no_memory)
     except CancelledError:
         # Clear stopped state in history: the user message (with
         # its attachment) plus a stopped note, never an orphan
@@ -352,6 +420,9 @@ def _chat_locked(config, definition, agent_id, session_id, text, root,
             return {"agent": agent_id, "reply": state["reply"],
                     "layers": state["layers"], "root": root,
                     "tool_events": state["events"]}
+        partial = (state.get("partial") or "").strip()
+        stopped_reply = (partial + "\n\n" + STOPPED_REPLY
+                         if partial else STOPPED_REPLY)
         try:
             if not state["user_persisted"] and state["user_message"]:
                 append_session(workspace, session_id,
@@ -359,7 +430,7 @@ def _chat_locked(config, definition, agent_id, session_id, text, root,
                 state["user_persisted"] = True
             if state["user_persisted"]:
                 append_session(workspace, session_id, {
-                    "role": "assistant", "content": STOPPED_REPLY})
+                    "role": "assistant", "content": stopped_reply})
             elif state.get("saved") and state["saved"].get("path"):
                 try:
                     os.remove(state["saved"]["path"])
@@ -367,7 +438,7 @@ def _chat_locked(config, definition, agent_id, session_id, text, root,
                     pass
         except Exception as append_error:
             errors.log_private("stopped note append failed", append_error)
-        return {"agent": agent_id, "reply": STOPPED_REPLY,
+        return {"agent": agent_id, "reply": stopped_reply,
                 "stopped": True, "layers": state["layers"],
                 "root": root, "tool_events": state["events"]}
     except Exception as error:
@@ -391,7 +462,7 @@ def _chat_locked(config, definition, agent_id, session_id, text, root,
 
 def _chat_turn(config, definition, agent_id, session_id, text, root,
                attachment, root_token, workspace, state, token=None,
-               request_id=None):
+               request_id=None, emit=None, no_memory=False):
     # Whole-turn deadline from the start, not per round and not
     # only between rounds: attachment, prompt, definitions, brain
     # and every single tool call all draw from the same budget.
@@ -489,8 +560,8 @@ def _chat_turn(config, definition, agent_id, session_id, text, root,
             "memory, which the tools service excludes. "
             f"This conversation's folder is {sandbox} and your "
             f"own agent workspace is {workspace}/workspace. "
-            "Long-term memory reaches you only as approved "
-            "memory.md above.")
+            "Long-term memory reaches you as retrieved facts "
+            "below, when relevant.")
     elif definition.get("tool_profile") == "readonly":
         sandbox_note = (
             "This conversation is a closed sandbox. Its folder is "
@@ -498,7 +569,8 @@ def _chat_turn(config, definition, agent_id, session_id, text, root,
             "their full path; relative tool paths land in files/). "
             f"Your own agent workspace is {workspace}/workspace. "
             "Other conversations are not visible to you; long-term "
-            "memory reaches you only as approved memory.md above.")
+            "memory reaches you as retrieved facts below, "
+            "when relevant.")
     else:
         sandbox_note = (
             "This conversation is a closed sandbox. Its folder is "
@@ -508,7 +580,8 @@ def _chat_turn(config, definition, agent_id, session_id, text, root,
             "not writable). "
             f"Your own agent workspace is {workspace}/workspace. "
             "Other conversations are not visible to you; long-term "
-            "memory reaches you only as approved memory.md above.")
+            "memory reaches you as retrieved facts below, "
+            "when relevant.")
     messages = [{"role": "system", "content": sandbox_note}] + messages
     if tools:
         guidance = {"role": "system", "content":
@@ -522,6 +595,27 @@ def _chat_turn(config, definition, agent_id, session_id, text, root,
                      "Tools are unavailable in this session "
                      f"({tools_error}). Answer without tools and "
                      "say so if the task needs them."}] + messages
+    # Automatic vector memory: relevant facts from earlier
+    # conversations of this agent, injected as a system layer.
+    # Soft-fail inside vector_memory: Qdrant down means no layer,
+    # never a failed turn. Approved memory.md is imported once
+    # in the background so retrieval finds it too.
+    if not no_memory:
+        threading.Thread(
+            target=vector_memory.import_memory_md,
+            args=(config, definition, workspace),
+            daemon=True).start()
+    facts = vector_memory.retrieve(
+        config, definition, text, session_id=session_id,
+        no_memory=no_memory)
+    if facts:
+        state["layers"] = (state["layers"] or []) + ["vector-memory"]
+        layer = {"role": "system",
+                 "content": vector_memory.prompt_layer(facts)}
+        insert_at = next(
+            (i for i, m in enumerate(messages)
+             if m.get("role") != "system"), len(messages))
+        messages.insert(insert_at, layer)
     tools_chars = len(json.dumps(tools, ensure_ascii=False)) if tools else 0
 
     max_rounds = _config_int(config, "max_tool_rounds", 12, 1)
@@ -545,11 +639,32 @@ def _chat_turn(config, definition, agent_id, session_id, text, root,
         brain_timeout = capped_timeout(600, turn_deadline)
         if brain_timeout is None:
             return brain_failed("chat timed out", 504)
+        # Words already shown this turn (preamble before a tool
+        # call included): the saved reply matches what David saw.
+        if emit is not None and state["partial"] and events and \
+                not state["partial"].endswith("\n"):
+            state["partial"] += "\n\n"
+            emit({"type": "delta", "text": "\n\n"})
+
+        def emit_delta(event):
+            if event.get("type") == "delta":
+                state["partial"] += event.get("text") or ""
+            if emit is not None:
+                emit(event)
+
         try:
-            result = ask_brain(config, definition, messages,
-                               [] if last else tools,
-                               timeout=brain_timeout,
-                               request_id=request_id, token=token)
+            if emit is not None:
+                result = ask_brain_stream(
+                    config, definition, messages,
+                    [] if last else tools,
+                    timeout=brain_timeout,
+                    request_id=request_id, token=token,
+                    emit=emit_delta)
+            else:
+                result = ask_brain(config, definition, messages,
+                                   [] if last else tools,
+                                   timeout=brain_timeout,
+                                   request_id=request_id, token=token)
         except CancelledError:
             raise
         except Exception as error:
@@ -587,6 +702,8 @@ def _chat_turn(config, definition, agent_id, session_id, text, root,
             # results could not be read anyway. Empty content (with
             # or without ignored calls) becomes the fallback reply.
             reply = result.get("content") or message.get("content") or ""
+            if emit is not None and state["partial"].strip():
+                reply = state["partial"]
             if not isinstance(reply, str) or not reply.strip():
                 reply = FALLBACK_REPLY
             break
@@ -614,6 +731,8 @@ def _chat_turn(config, definition, agent_id, session_id, text, root,
                 return brain_failed("chat timed out", 504)
             if token is not None:
                 token.raise_if_cancelled()
+            if emit is not None:
+                emit({"type": "tool", "tool": name})
             try:
                 output = tools_client.call(
                     config, agent_id, root, name, arguments,
@@ -650,8 +769,14 @@ def _chat_turn(config, definition, agent_id, session_id, text, root,
                    {"role": "assistant", "content": reply})
     state["assistant_persisted"] = True
     state["reply"] = reply
-    return {"agent": agent_id, "reply": reply, "layers": built["layers"],
-            "root": root, "tool_events": events,
+    # Automatic memory extraction runs after the reply is saved,
+    # debounced in a background thread; it never delays the chat.
+    vector_memory.schedule_extraction(
+        config, definition, session_id, text, reply, ask_brain,
+        no_memory=no_memory)
+    return {"agent": agent_id, "reply": reply, "layers": state["layers"],
+            "root": root, "no_memory": bool(no_memory),
+            "tool_events": events,
             "dropped_messages": built.get("dropped_messages", 0),
             "context_truncations": context_truncations}
 

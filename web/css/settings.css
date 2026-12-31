@@ -54,6 +54,8 @@
   background:rgba(255,255,255,.07);
   display:flex;align-items:center;justify-content:center;color:var(--text-primary);
 }
+/* כוכב לבן שקוף לשורת ניהול אג'נטים */
+.agent-star-icon{width:22px;height:22px;display:block}
 .row-title{font-size:15px;font-weight:500}
 .row-title.plain{font-weight:400}
 .row-sub{font-size:12px;color:var(--text-secondary)}

@@ -54,7 +54,7 @@
 {
   "image": { "process": "image", "alive": true, "loaded": false, "models": ["wai-illustrious"] },
   "app": { "external": true, "note": "אפליקציית אנדרואיד, לקוח חיצוני" },
-  "gallery": { "external": true, "note": "שרת גלריה במרכז המחשוב 100.64.193.97:8767, עובד כמו שהוא" }
+  "gallery": { "external": true, "note": "שרת גלריה במרכז המחשוב <home-center>:8767, עובד כמו שהוא" }
 }
 ```
 

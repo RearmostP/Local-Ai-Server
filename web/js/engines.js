@@ -141,8 +141,8 @@ function renderEngines(){
     /* Unload עוצר את המנוע כולו, אז כל התושבים יורדים יחד */
     unloadBtn.title = canUnload
       ? (loadedNames.length > 1
-          ? 'פרוק את כל המודלים מה-VRAM (עצירת המנוע)'
-          : 'פרוק מודל מה-VRAM')
+          ? 'פרוק את כל המודלים מה-VRAM (המנוע נשאר דלוק)'
+          : 'פרוק מודל מה-VRAM (המנוע נשאר דלוק)')
       : (AppState.engineBusy ? 'פעולת מנוע כבר רצה' : 'אין מודל טעון');
   }
   /* ברירת מחדל: המנוע הפעיל */
@@ -195,7 +195,7 @@ function renderModelList(){
     box.innerHTML = '<div class="model-row"><div class="model-name">אין מודלים זמינים ב־' + label + '</div></div>';
   }
 }
-async function startEngine(engine, model) {
+async function startEngine(engine, model, expectLoaded) {
   if (AppState.engineBusy) {
     return {ok: false, state: engineState(engine),
             error: 'פעולת מנוע כבר רצה, המתן לסיומה'};
@@ -230,7 +230,10 @@ async function startEngine(engine, model) {
       return {ok: false, state,
               error: data.error || 'לא הצלחתי לאמת את מצב המנוע'};
     }
-    if (state === 'loaded' || state === 'loading') {
+    /* הדלקת מנוע בלבד מצליחה במצב on (דלוק, בלי מודל);
+       טעינת מודל מצליחה רק ב-loaded. loading = עדיין בדרך. */
+    if (state === 'loading' || state === 'loaded' ||
+        (state === 'on' && !expectLoaded)) {
       const e = AppState.engines[engine] || {};
       return {ok: true, state, model: e.model || model};
     }
@@ -245,17 +248,39 @@ async function setEngine(engine) {
     showToast('פעולת מנוע כבר רצה, המתן לסיומה'); return;
   }
   const id = engine.toLowerCase();
-  AppState.selectedEngine = id;
   const e = AppState.engines[id] || {};
-  if (e.state === 'loaded') { renderEngines(); return; }
+  /* לחיצה על המנוע הפעיל מכבה אותו; לחיצה על מנוע כבוי
+     מדליקה אותו בלבד, בלי לטעון מודל. מודל טוענים ידנית
+     מכפתור Load ברשימה למטה. */
+  if (engineRunning(e) && e.state !== 'loading' &&
+      AppState.selectedEngine === id) {
+    AppState.engineBusy = true;
+    renderEngines();
+    try {
+      showToast('מכבה את ' + engine + '...');
+      const data = await apiPost('/api/engine/stop', {engine: id});
+      resetModelContext('engine');
+      await refreshSettings();
+      showToast(data.error ? ('שגיאה: ' + data.error)
+        : (engine + ' כבוי'));
+    } catch (err) {
+      showToast('שגיאה: החיבור לשרת נכשל');
+    } finally {
+      AppState.engineBusy = false;
+      renderEngines();
+    }
+    return;
+  }
+  AppState.selectedEngine = id;
+  if (engineRunning(e)) { renderEngines(); return; }
   /* הדגשה לבנה עוברת מיד בלחיצה, עם מצב טוען */
   AppState.engines[id] = Object.assign({}, e, {state: 'loading', up: true});
   renderEngines();
-  const model = (e.models || [])[0] || null;
   showToast('מדליק את ' + engine + '...');
-  const result = await startEngine(id, model);
+  const result = await startEngine(id, null, false);
   showToast(result.ok
-    ? (engine + ': ' + (result.state === 'loading' ? 'טוען...' : 'נטען'))
+    ? (engine + ': ' + (result.state === 'loading' ? 'טוען...' :
+        result.state === 'loaded' ? 'נטען' : 'דלוק, בלי מודל'))
     : ('שגיאה: ' + result.error));
 }
 async function unloadModel() {
@@ -264,20 +289,19 @@ async function unloadModel() {
   }
   const basalt = AppState.engines.basalt || {};
   const ollama = AppState.engines.ollama || {};
-  /* פורקים רק מודל שטעון באמת ב-VRAM. מנוע שרק דלוק (up) בלי
-     מודל אינו "נפרק", והטוסט לא טוען שמשהו שוחרר. */
+  /* Unload פורק רק את המודל מה-VRAM; המנוע נשאר דלוק במצב
+     on ואפשר לטעון מודל שוב מהרשימה. כיבוי מנוע: לחיצה על
+     כפתור המנוע הפעיל. */
   const active = basalt.state === 'loaded' ? 'basalt' :
     (ollama.state === 'loaded' ? 'ollama' : null);
   if (!active) { showToast('אין מודל טעון כרגע'); return; }
-  /* Unload הוא עצירת מנוע, לא פריקה פר-מודל: כל התושבים
-     של המנוע (גם כמה ב-Ollama) יורדים יחד. */
   const residentCount = loadedModels(
     active === 'basalt' ? basalt : ollama).length;
   AppState.engineBusy = true;
   renderEngines();
   try {
-    showToast('פורק את ' + active + '...');
-    const data = await apiPost('/api/engine/stop', {engine: active});
+    showToast('פורק את המודל מ־' + active + '...');
+    const data = await apiPost('/api/engine/unload', {engine: active});
     resetModelContext('engine');
     if (data.error) {
       showToast('שגיאה: ' + data.error);
@@ -293,7 +317,8 @@ async function unloadModel() {
         : 'המודל עדיין טעון, הפריקה לא הושלמה');
     } else {
       showToast(residentCount > 1
-        ? 'כל המודלים נפרקו מה-VRAM' : 'המודל נפרק מה-VRAM');
+        ? 'כל המודלים נפרקו, המנוע נשאר דלוק'
+        : 'המודל נפרק, המנוע נשאר דלוק');
     }
   } catch (e) {
     showToast('שגיאה: החיבור לשרת נכשל');
@@ -346,7 +371,7 @@ async function loadModel(engine, name) {
     showToast('פעולת מנוע כבר רצה, המתן לסיומה'); return;
   }
   showToast('טוען את ' + shortModelName(name) + '...');
-  const result = await startEngine(engine, name);
+  const result = await startEngine(engine, name, true);
   showToast(result.ok
     ? (result.state === 'loading' ? ('טוען את ' + shortModelName(name) + '...') : ('נטען: ' + shortModelName(result.model || name)))
     : ('שגיאה: ' + result.error));

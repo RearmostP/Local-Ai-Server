@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/connectScreen" android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical" android:gravity="center" android:padding="28dp" android:background="@color/bg">
+ <ImageView android:layout_width="96dp" android:layout_height="96dp" android:src="@mipmap/ic_launcher" android:contentDescription="Private AI"/>
+ <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Private AI" android:textColor="@color/text" android:textSize="28sp" android:textStyle="bold" android:layout_marginTop="16dp"/>
+ <TextView android:id="@+id/connectStatus" android:layout_width="match_parent" android:layout_height="wrap_content" android:textColor="@color/muted" android:textSize="15sp" android:gravity="center" android:layout_marginTop="12dp"/>
+ <EditText android:id="@+id/authKeyInput" android:layout_width="match_parent" android:layout_height="56dp" android:hint="מפתח Tailscale (tskey-auth-…)" android:inputType="textPassword" android:textColor="@color/text" android:textColorHint="@color/muted" android:background="@drawable/bg_input" android:padding="16dp" android:layout_marginTop="24dp"/>
+ <Button android:id="@+id/connectKeyBtn" android:layout_width="match_parent" android:layout_height="56dp" android:text="חבר עם מפתח" android:textColor="#0A0A0A" android:background="@drawable/bg_white" android:layout_marginTop="14dp"/>
+ <Button android:id="@+id/connectBrowserBtn" android:layout_width="match_parent" android:layout_height="56dp" android:text="התחברות בדפדפן" android:textColor="@color/text" android:background="@drawable/bg_surface2" android:layout_marginTop="10dp"/>
+</LinearLayout>

@@ -1,0 +1,95 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent" android:layout_height="wrap_content"
+    android:layoutDirection="rtl" android:orientation="vertical">
+
+    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:text="אג׳נט" android:textColor="@color/muted" android:textSize="13sp"/>
+    <Spinner android:id="@+id/memoryAgentSelect"
+        android:layout_width="match_parent" android:layout_height="56dp"
+        android:layout_marginTop="6dp" android:background="@drawable/bg_input"/>
+
+    <TextView android:id="@+id/memoryDisabledNote"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginTop="10dp" android:background="@drawable/bg_red"
+        android:padding="14dp" android:visibility="gone"
+        android:text="הזיכרון האוטומטי כבוי בשרת כרגע, אז לא יישמרו עובדות חדשות מהשיחות. הזיכרונות הקיימים נשארים כאן ואפשר לערוך או למחוק אותם."
+        android:textColor="@color/text" android:textSize="14sp"/>
+
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="vertical" android:background="@drawable/bg_surface"
+        android:padding="16dp" android:layout_marginTop="10dp">
+
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="horizontal" android:gravity="center_vertical">
+            <LinearLayout android:layout_width="0dp" android:layout_weight="1"
+                android:layout_height="wrap_content" android:orientation="vertical">
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:text="זיכרון אוטומטי — כל האג׳נטים"
+                    android:textColor="@color/text" android:textSize="16sp"/>
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:text="שמירה אוטומטית של עובדות מהשיחות"
+                    android:textColor="@color/muted" android:textSize="13sp"/>
+            </LinearLayout>
+            <Switch android:id="@+id/memoryGlobalAuto"
+                android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:contentDescription="זיכרון אוטומטי לכל האג׳נטים"/>
+        </LinearLayout>
+
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="horizontal" android:gravity="center_vertical"
+            android:layout_marginTop="16dp">
+            <LinearLayout android:layout_width="0dp" android:layout_weight="1"
+                android:layout_height="wrap_content" android:orientation="vertical">
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:text="זיכרון אוטומטי — האג׳נט הנבחר"
+                    android:textColor="@color/text" android:textSize="16sp"/>
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:text="אפשר לכבות לאג׳נט הזה בלבד"
+                    android:textColor="@color/muted" android:textSize="13sp"/>
+            </LinearLayout>
+            <Switch android:id="@+id/memoryAgentAuto"
+                android:layout_width="wrap_content" android:layout_height="wrap_content"
+                android:contentDescription="זיכרון אוטומטי לאג׳נט הנבחר"/>
+        </LinearLayout>
+
+        <TextView android:id="@+id/memoryEffectiveNote"
+            android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:textColor="@color/muted" android:textSize="13sp"/>
+    </LinearLayout>
+
+    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:layout_marginTop="18dp"
+        android:text="הוספת זיכרון ידנית" android:textColor="@color/muted" android:textSize="13sp"/>
+    <EditText android:id="@+id/memoryAddInput"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:minHeight="72dp" android:maxLines="6"
+        android:layout_marginTop="6dp" android:background="@drawable/bg_input"
+        android:hint="עובדה שהאג׳נט צריך לזכור…"
+        android:textColor="@color/text" android:textColorHint="@color/muted"
+        android:textSize="15sp" android:gravity="top|start" android:padding="16dp"/>
+    <Button android:id="@+id/memoryAddBtn"
+        android:layout_width="match_parent" android:layout_height="52dp"
+        android:layout_marginTop="10dp" android:background="@drawable/bg_white"
+        android:text="הוסף לזיכרון" android:textColor="#0A0A0A"
+        android:textSize="16sp" android:textStyle="bold" android:textAllCaps="false"/>
+
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="horizontal" android:gravity="center_vertical"
+        android:layout_marginTop="20dp" android:layout_marginBottom="8dp">
+        <TextView android:layout_width="0dp" android:layout_weight="1"
+            android:layout_height="wrap_content"
+            android:text="זיכרונות שמורים" android:textColor="@color/text" android:textSize="16sp"/>
+        <TextView android:id="@+id/memoryCount"
+            android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:textColor="@color/muted" android:textSize="13sp"/>
+    </LinearLayout>
+    <TextView android:id="@+id/memoryStatus"
+        android:layout_width="wrap_content" android:layout_height="wrap_content"
+        android:layout_marginBottom="8dp" android:visibility="gone"
+        android:textColor="@color/muted" android:textSize="14sp"/>
+    <LinearLayout android:id="@+id/memoryList"
+        android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="vertical"/>
+</LinearLayout>

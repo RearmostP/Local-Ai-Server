@@ -12,8 +12,11 @@ only public addresses are dialed.
 
 Why a proxy and not opening the network namespace: opening it
 would give the sandbox the whole internet (and the LAN). The
-allowlist is the boundary David approved: GitHub only, so
-`git clone` works without Root, nothing else does.
+allowlist is the boundary David approved: package registries
+only (GitHub, PyPI, crates.io, Maven Central, Google Maven,
+Gradle, JetBrains), so `git clone`, `pip install`,
+`cargo test` and Gradle/Kotlin builds work without Root,
+nothing else does.
 
 Plain http:// proxy requests to allowlisted hosts on port 80
 are forwarded too (redirects); the request line is rewritten
@@ -29,14 +32,33 @@ import tempfile
 import threading
 from urllib.parse import urlsplit
 
-# GitHub hosts git clone needs: the repo, raw files, the API
-# and release/archive downloads. Config can override with
+# Registry hosts builds need: GitHub (clone/raw/API/archives),
+# PyPI (index/files), crates.io (index/static), Maven Central,
+# Google Maven (AndroidX), Gradle (plugins/distributions),
+# JetBrains (Kotlin/Compose artifacts and downloads).
+# Config can override with
 # exec_network_allowlist; an empty list means no network.
 DEFAULT_ALLOWLIST = (
     "github.com",
     "raw.githubusercontent.com",
     "api.github.com",
     "codeload.github.com",
+    "pypi.org",
+    "files.pythonhosted.org",
+    "crates.io",
+    "index.crates.io",
+    "static.crates.io",
+    "repo.maven.apache.org",
+    "repo1.maven.org",
+    "dl.google.com",
+    "maven.google.com",
+    "plugins.gradle.org",
+    "plugins-artifacts.gradle.org",
+    "services.gradle.org",
+    "downloads.gradle.org",
+    "packages.jetbrains.team",
+    "maven.pkg.jetbrains.space",
+    "download.jetbrains.com",
 )
 
 MAX_HEADER_BYTES = 65536

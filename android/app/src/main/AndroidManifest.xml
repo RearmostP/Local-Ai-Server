@@ -14,9 +14,7 @@
         android:roundIcon="@mipmap/ic_launcher_round"
         android:supportsRtl="true"
         android:theme="@style/Theme.PrivateAi"
-        android:usesCleartextTraffic="true">
-        <!-- Cleartext is only for the in-app 127.0.0.1 proxy that forwards
-             through the embedded tsnet node over HTTPS. -->
+        android:usesCleartextTraffic="false">
         <activity
             android:name=".MainActivity"
             android:configChanges="orientation|screenSize|keyboardHidden"
@@ -27,6 +25,10 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <service
+            android:name=".GenerationService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
         <service
             android:name="dev.tsnetandroid.TsnetForegroundService"
             android:exported="false"

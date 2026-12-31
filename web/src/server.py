@@ -10,7 +10,7 @@ GET  /api/sessions   chat history list (?q= searches title+content)
 GET  /api/session    messages of one session
 GET  /api/memory     hardware memory scan, from the model manager
 GET  /api/status     engine states, from the model manager
-POST /api/engine/start|stop  {engine} -> model manager
+POST /api/engine/start|unload|stop  {engine} -> model manager
 POST /api/engine/emergency-unload  {} -> unload everything
 POST /api/session/delete     {agent, session} -> agents service
 POST /api/session/rename     {agent, session, title} -> agents service
@@ -22,6 +22,11 @@ POST /api/agents/update      edit name/personality/memory/permissions
 POST /api/agents/delete      {id} (not default/last)
 POST /api/memory/propose     {agent, session} summary, writes nothing
 POST /api/memory/approve     {agent, session, proposal} David approves
+GET  /api/agent-memory/list  ?agent= automatic vector memories + switches
+POST /api/agent-memory/delete {agent, id}
+POST /api/agent-memory/update {agent, id, text}
+POST /api/agent-memory/add    {agent, text} manual memory
+POST /api/agent-memory/toggle {agent, auto} per agent, {auto} global
 POST /api/context/reset      {agent, session, reason} clear model memory
 
 Security:
@@ -47,15 +52,20 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlparse
 
 from config import read_csrf_token
-from proxy import (agent_chat, agent_chat_stop, agent_create,
+from proxy import (agent_chat, agent_chat_stop, agent_chat_stream,
+                   agent_create,
                    agent_delete, agent_detail, agent_templates,
                    agent_update,
+                   agent_memory_add, agent_memory_delete,
+                   agent_memory_list, agent_memory_toggle,
+                   agent_memory_update,
                    agent_session, context_reset, memory_approve,
                    memory_propose,
                    agent_session_delete,
                    agent_session_rename,
                    agent_sessions, agents_status, engine_emergency_unload,
-                   engine_start, engine_stop, model_memory, model_status)
+                   engine_start, engine_stop, engine_unload, model_memory,
+                   model_status)
 
 STATIC_TYPES = {
     ".html": "text/html; charset=utf-8",
@@ -66,7 +76,7 @@ STATIC_TYPES = {
     ".ico": "image/x-icon",
     ".woff2": "font/woff2",
 }
-STATIC_SUBDIRS = ("css", "js")
+STATIC_SUBDIRS = ("css", "js", "img")
 CSRF_PLACEHOLDER = "__CSRF_TOKEN__"
 MAX_BODY = 5 * 1024 * 1024
 
@@ -75,7 +85,7 @@ def resolve_static_path(static_dir, url_path):
     """Real path of a servable static file, or None.
 
     Only / and /index.html at the root; everything else must live
-    under css/ or js/ (after realpath, so `..` and symlinks that
+    under css/, js/ or img/ (after realpath, so `..` and symlinks that
     escape the subdir are rejected) with a whitelisted extension.
     """
     path = unquote(url_path or "")
@@ -189,7 +199,13 @@ def make_handler(config):
                 code, obj = agent_detail(
                     config, query.get("agent", [""])[0])
                 self.send_json(obj, code)
+            elif path == "/api/agent-memory/list":
+                code, obj = agent_memory_list(
+                    config, query.get("agent", [""])[0])
+                self.send_json(obj, code)
             elif path == "/api/memory":
+                # Hardware scan; agent vector memory lives under
+                # /api/agent-memory/* so the names never clash.
                 code, obj = model_memory(config)
                 self.send_json(obj, code)
             elif path == "/api/status":
@@ -244,6 +260,18 @@ def make_handler(config):
             elif path == "/api/memory/approve":
                 code, obj = memory_approve(config, request)
                 self.send_json(obj, code)
+            elif path == "/api/agent-memory/delete":
+                code, obj = agent_memory_delete(config, request)
+                self.send_json(obj, code)
+            elif path == "/api/agent-memory/update":
+                code, obj = agent_memory_update(config, request)
+                self.send_json(obj, code)
+            elif path == "/api/agent-memory/add":
+                code, obj = agent_memory_add(config, request)
+                self.send_json(obj, code)
+            elif path == "/api/agent-memory/toggle":
+                code, obj = agent_memory_toggle(config, request)
+                self.send_json(obj, code)
             elif path == "/api/context/reset":
                 code, obj = context_reset(config, request)
                 self.send_json(obj, code)
@@ -259,10 +287,17 @@ def make_handler(config):
             elif path == "/api/chat":
                 # CSRF already validated above; only now may the proxy
                 # attach the root token for a root chat.
-                code, obj = agent_chat(config, request, csrf_valid=True)
-                self.send_json(obj, code)
+                if request.get("stream"):
+                    self._chat_stream(request)
+                else:
+                    code, obj = agent_chat(config, request,
+                                           csrf_valid=True)
+                    self.send_json(obj, code)
             elif path == "/api/engine/start":
                 code, obj = engine_start(config, request)
+                self.send_json(obj, code)
+            elif path == "/api/engine/unload":
+                code, obj = engine_unload(config, request)
                 self.send_json(obj, code)
             elif path == "/api/engine/stop":
                 code, obj = engine_stop(config, request)
@@ -272,6 +307,32 @@ def make_handler(config):
                 self.send_json(obj, code)
             else:
                 self.send_json({"error": "not found"}, 404)
+
+        def _chat_stream(self, request):
+            """POST /api/chat stream: true — SSE to the browser.
+
+            Words appear as the brain types them. Each upstream
+            line is written and flushed at once; the proxy adds
+            heartbeat comments while a tool runs or the brain
+            thinks, so the connection never looks dead.
+            """
+            self.close_connection = True
+            self.send_response(200)
+            self.send_header("Content-Type",
+                             "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+
+            def emit(chunk):
+                self.wfile.write(chunk)
+                self.wfile.flush()
+
+            try:
+                agent_chat_stream(config, request, csrf_valid=True,
+                                  emit=emit)
+            except (BrokenPipeError, ConnectionResetError):
+                pass
 
     return Handler
 

@@ -29,4 +29,5 @@ _shared = _load_shared()
 CancelledError = _shared.CancelledError
 CancellationRegistry = _shared.CancellationRegistry
 cancellable_json_request = _shared.cancellable_json_request
+cancellable_stream_request = _shared.cancellable_stream_request
 valid_request_id = _shared.valid_request_id

@@ -2,10 +2,12 @@
 
 GET  /status   engine states
 GET  /memory   memory scan
-POST /start    {"engine": "basalt"}
-POST /stop     {"engine": "basalt"}
+POST /start    {"engine": "basalt"}  engine on, no model;
+               with "model": also load that model explicitly
+POST /unload   {"engine": "basalt"}  drop model, engine stays on
+POST /stop     {"engine": "basalt"}  engine off
 POST /emergency-unload  {}  stop every engine, free VRAM/RAM
-POST /chat     {"messages": [...], "model": ..., "tools": [...],
+POST /chat     {"messages": [...], "model": ..., "tools": [...], "temperature": 0..2 optional,
                 "request_id": "...", "timeout_seconds": 600}
 POST /chat/cancel {"request_id": "..."}  stop that generation
 POST /context/reset {"reason": "..."}  clear model memory
@@ -22,7 +24,7 @@ import sys
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from brain import cancel_chat, reset_context
+from brain import cancel_chat, chat_stream, reset_context
 from brain import chat as brain_chat
 from cancellation import valid_request_id
 from engines import Engines
@@ -171,6 +173,15 @@ def make_handler(engines, config):
                         self.send_json(
                             {"error": "invalid request_id"}, 400)
                         return
+                    temperature = request.get("temperature")
+                    if temperature is not None and (
+                            not isinstance(temperature, (int, float))
+                            or isinstance(temperature, bool)
+                            or not 0 <= temperature <= 2):
+                        self.send_json(
+                            {"error": "temperature must be a number "
+                                      "between 0 and 2"}, 400)
+                        return
                     timeout = request.get("timeout_seconds", 300)
                     if not isinstance(timeout, (int, float)) or \
                             isinstance(timeout, bool):
@@ -181,10 +192,14 @@ def make_handler(engines, config):
                     # The agents deadline caps this already; the
                     # clamp only keeps a direct caller honest.
                     timeout = min(900, max(1, float(timeout)))
+                    if request.get("stream"):
+                        self._chat_stream(request, messages, timeout)
+                        return
                     result = brain_chat(
                         engines, messages, request.get("model"),
                         tools=request.get("tools"),
-                        request_id=request_id, timeout=timeout)
+                        request_id=request_id, timeout=timeout,
+                        temperature=request.get("temperature"))
                     # A brain failure is an upstream failure, not a
                     # successful empty answer. A user stop is a
                     # clear stopped state, not a failure.
@@ -219,7 +234,7 @@ def make_handler(engines, config):
                     return
 
                 engine = request.get("engine")
-                if path in ("/start", "/stop"):
+                if path in ("/start", "/stop", "/unload"):
                     if not isinstance(engine, str) or \
                             engine not in engines.definitions:
                         self.send_json({"error": "unknown engine"}, 400)
@@ -232,6 +247,8 @@ def make_handler(engines, config):
                     if path == "/start":
                         result = engines.start(
                             engine, request.get("model"))
+                    elif path == "/unload":
+                        result = engines.unload_model(engine)
                     else:
                         # No operation lock: stop must interrupt a load.
                         result = engines.stop(engine)
@@ -244,6 +261,42 @@ def make_handler(engines, config):
                 pass
             except Exception as error:
                 self._send_error(error)
+
+        def _chat_stream(self, request, messages, timeout):
+            """POST /chat with stream: true — SSE, one event per token.
+
+            delta events carry content pieces as the engine emits
+            them; a final done event carries the assembled result
+            (content, message with tool_calls, or cancelled/error
+            with the partial content). Always HTTP 200 once the
+            stream opens: failures travel inside the done event,
+            which is also what the Android tsnet bridge can carry.
+            """
+            self.close_connection = True
+            self.send_response(200)
+            self.send_header("Content-Type",
+                             "text/event-stream; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+
+            def emit(event):
+                line = ("data: " + json.dumps(
+                    event, ensure_ascii=False) + "\n\n").encode()
+                self.wfile.write(line)
+                self.wfile.flush()
+
+            try:
+                result = chat_stream(
+                    engines, messages, request.get("model"),
+                    tools=request.get("tools"),
+                    request_id=request.get("request_id"),
+                    timeout=timeout, emit=emit,
+                    temperature=request.get("temperature"))
+                result.pop("http_status", None)
+                emit({"type": "done", "result": result})
+            except (BrokenPipeError, ConnectionResetError):
+                pass
 
         def _send_error(self, error):
             # Full detail to the private server log; the client

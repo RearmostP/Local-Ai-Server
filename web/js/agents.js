@@ -10,6 +10,7 @@ function agentPermissionsText(a) {
     ? 'קריאה בלבד' : 'כל הכלים');
   if (a.read_scope === 'system') parts.push('קריאה בכל המערכת');
   parts.push(a.root_capable ? 'Root אפשרי' : 'בלי Root');
+  if (a.temperature != null) parts.push('Temperature ' + a.temperature);
   if (a.default) parts.push('ברירת מחדל');
   return parts.join(' · ');
 }
@@ -146,6 +147,15 @@ function renderAgentSettingsList() {
   }
 }
 
+/* Temperature ריק = null, ברירת מחדל מנוע; אחרת 0..2 */
+function readTemperature(id) {
+  const raw = document.getElementById(id).value.trim();
+  if (!raw) return null;
+  const value = Number(raw);
+  return Number.isFinite(value) && value >= 0 && value <= 2
+    ? value : undefined;
+}
+
 /* הרשאות בטופס: read_scope=system רק ל-readonly, כמו בשרת */
 function syncScopeSelect(profileId, scopeId) {
   const profile = document.getElementById(profileId);
@@ -192,6 +202,8 @@ function applyAgentTemplate() {
     template.tool_profile || 'standard';
   document.getElementById('newAgentScope').value =
     template.read_scope || 'sandbox';
+  document.getElementById('newAgentTemperature').value =
+    template.temperature == null ? '' : template.temperature;
   syncScopeSelect('newAgentProfile', 'newAgentScope');
   const nameInput = document.getElementById('newAgentName');
   if (!nameInput.value.trim()) nameInput.value = template.name;
@@ -208,6 +220,10 @@ async function createAgent() {
   const personality =
     document.getElementById('newAgentPersonality').value;
   if (!id || !name) { showToast('צריך מזהה ושם לאג׳נט'); return; }
+  const temperature = readTemperature('newAgentTemperature');
+  if (temperature === undefined) {
+    showToast('Temperature חייב להיות בין 0 ל־2'); return;
+  }
   const btn = document.getElementById('createAgentBtn');
   btn.disabled = true;
   try {
@@ -216,6 +232,7 @@ async function createAgent() {
       root_capable: document.getElementById('newAgentRoot').checked,
       tool_profile: document.getElementById('newAgentProfile').value,
       read_scope: document.getElementById('newAgentScope').value,
+      temperature,
       template: document.getElementById('newAgentTemplate').value ||
         null,
     });
@@ -224,7 +241,8 @@ async function createAgent() {
       return;
     }
     showToast('האג׳נט נוצר: ' + name);
-    ['newAgentId', 'newAgentName', 'newAgentPersonality']
+    ['newAgentId', 'newAgentName', 'newAgentPersonality',
+     'newAgentTemperature']
       .forEach(field => { document.getElementById(field).value = ''; });
     document.getElementById('newAgentTemplate').value = '';
     document.getElementById('newAgentRoot').checked = false;
@@ -285,6 +303,8 @@ async function loadAgentForEdit(agentId) {
       a.tool_profile || 'standard';
     document.getElementById('editAgentScope').value =
       a.read_scope || 'sandbox';
+    document.getElementById('editAgentTemperature').value =
+      a.temperature == null ? '' : a.temperature;
     syncScopeSelect('editAgentProfile', 'editAgentScope');
     const deleteBtn = document.getElementById('deleteAgentBtn');
     const note = document.getElementById('deleteAgentNote');
@@ -303,6 +323,10 @@ async function saveAgentEdit() {
   if (!editingAgentId) return;
   const name = document.getElementById('editAgentName').value.trim();
   if (!name) { showToast('צריך שם לאג׳נט'); return; }
+  const temperature = readTemperature('editAgentTemperature');
+  if (temperature === undefined) {
+    showToast('Temperature חייב להיות בין 0 ל־2'); return;
+  }
   const btn = document.getElementById('saveAgentBtn');
   btn.disabled = true;
   try {
@@ -315,6 +339,7 @@ async function saveAgentEdit() {
       root_capable: document.getElementById('editAgentRoot').checked,
       tool_profile: document.getElementById('editAgentProfile').value,
       read_scope: document.getElementById('editAgentScope').value,
+      temperature,
     });
     if (!data.updated) {
       showToast('השמירה נכשלה: ' + (data.error || 'שגיאה'));
